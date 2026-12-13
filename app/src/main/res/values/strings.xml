@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">FlowSync</string>
+    <string name="tagline" translatable="false">Connect. Automate. Simplify.</string>
+    <string name="tab_home">Home</string>
+    <string name="tab_settings">Settings</string>
+    <string name="tab_logs">Activity</string>
+    <string name="status_title">Forwarding</string>
+    <string name="status_active">Active — new SMS will be forwarded</string>
+    <string name="status_paused">Paused — nothing will be forwarded</string>
+    <string name="perm_title">Permissions</string>
+    <string name="perm_receive">Receive SMS</string>
+    <string name="perm_send">Send SMS</string>
+    <string name="perm_notif">Notifications</string>
+    <string name="perm_granted">Granted</string>
+    <string name="perm_missing">Not granted</string>
+    <string name="perm_grant_btn">Grant permissions</string>
+    <string name="battery_title">Battery</string>
+    <string name="battery_ok">Battery optimization is off for FlowSync.</string>
+    <string name="battery_warn">Battery optimization can stop forwarding. Set FlowSync to “Not optimized” or “Unrestricted”.</string>
+    <string name="battery_oem">On Xiaomi, Oppo, Vivo and Realme phones, also turn on Autostart for FlowSync.</string>
+    <string name="battery_btn">Open battery settings</string>
+    <string name="test_title">Test</string>
+    <string name="test_desc">Sends a sample message to every destination you set up.</string>
+    <string name="test_btn">Send test message</string>
+    <string name="test_queued">Test sent to %1$d destination(s)</string>
+    <string name="test_none">No destination set up yet — open Settings</string>
+    <string name="test_sender">FlowSync Test</string>
+    <string name="test_body">This is a test message from FlowSync.</string>
+    <string name="settings_telegram">Telegram</string>
+    <string name="settings_tg_enable">Forward to Telegram</string>
+    <string name="settings_tg_token">Bot token</string>
+    <string name="settings_tg_chat">Chat ID</string>
+    <string name="settings_tg_help">Create a bot with @BotFather, send it any message, then get your Chat ID from @userinfobot.</string>
+    <string name="show">Show</string>
+    <string name="hide">Hide</string>
+    <string name="settings_sms">Phone numbers</string>
+    <string name="settings_sms_enable">Forward by SMS</string>
+    <string name="settings_sms_cost">Forwarded SMS are sent from your own SIM, so your operator may charge for each one.</string>
+    <string name="settings_number_hint">+8801XXXXXXXXX</string>
+    <string name="settings_add">Add</string>
+    <string name="settings_remove">Remove</string>
+    <string name="settings_invalid_number">Enter a valid phone number</string>
+    <string name="settings_save">Save</string>
+    <string name="settings_saved">Saved</string>
+    <string name="logs_empty">No activity yet.\nForwarded messages will appear here.</string>
+    <string name="logs_clear">Clear</string>
+    <string name="logs_attempts">Attempts: %1$d</string>
+    <string name="status_pending">Pending</string>
+    <string name="status_retrying">Retrying</string>
+    <string name="status_sent">Sent</string>
+    <string name="status_failed">Failed</string>
+    <string name="status_skipped">Skipped</string>
+    <string name="notif_channel">Forwarding</string>
+    <string name="notif_working">Forwarding a message…</string>
+</resources>
