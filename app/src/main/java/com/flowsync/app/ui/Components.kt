@@ -2,7 +2,6 @@ package com.flowsync.app.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -171,13 +170,14 @@ fun EmptyState(text: String, buttonLabel: String? = null, onClick: () -> Unit = 
 @Composable
 fun StatusChip(status: String) {
     val scheme = MaterialTheme.colorScheme
-    val dark = isSystemInDarkTheme()
+    val dark = com.flowsync.app.ui.theme.isAppDark()
     val successBg = if (dark) Color(0xFF14532D) else Color(0xFFDCFCE7)
     val successFg = if (dark) Color(0xFFBBF7D0) else Color(0xFF166534)
     val warnBg = if (dark) Color(0xFF78350F) else Color(0xFFFEF3C7)
     val warnFg = if (dark) Color(0xFFFDE68A) else Color(0xFF92400E)
     val (label, bg, fg) = when (status) {
         JobStatus.SENT -> Triple(R.string.status_sent, successBg, successFg)
+        JobStatus.DELIVERED -> Triple(R.string.status_delivered, successBg, successFg)
         JobStatus.FAILED -> Triple(R.string.status_failed, scheme.errorContainer, scheme.onErrorContainer)
         JobStatus.RETRYING -> Triple(R.string.status_retrying, warnBg, warnFg)
         JobStatus.SKIPPED -> Triple(R.string.status_skipped, scheme.surfaceVariant, scheme.onSurfaceVariant)

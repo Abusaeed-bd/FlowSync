@@ -32,6 +32,32 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(K_ROAMING, true)
         set(v) = prefs.edit { putBoolean(K_ROAMING, v) }
 
+    /** First-run setup finished (or skipped). */
+    var onboarded: Boolean
+        get() = prefs.getBoolean(K_ONBOARDED, false)
+        set(v) = prefs.edit { putBoolean(K_ONBOARDED, v) }
+
+    /** Senders that are never forwarded. */
+    var ignoredSenders: List<String>
+        get() = prefs.getString(K_IGNORED, "").orEmpty().split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        set(v) = prefs.edit { putString(K_IGNORED, v.joinToString("\n")) }
+
+    /** Health alerts: where to send them (destination id), empty = off. */
+    var healthDestinationId: String
+        get() = prefs.getString(K_HEALTH_DEST, "").orEmpty()
+        set(v) = prefs.edit { putString(K_HEALTH_DEST, v) }
+
+    var dailyHeartbeat: Boolean
+        get() = prefs.getBoolean(K_HEARTBEAT, false)
+        set(v) = prefs.edit { putBoolean(K_HEARTBEAT, v) }
+
+    var lastHeartbeatDay: String
+        get() = prefs.getString(K_HEARTBEAT_DAY, "").orEmpty()
+        set(v) = prefs.edit { putString(K_HEARTBEAT_DAY, v) }
+
+    fun lastAlertAt(key: String): Long = prefs.getLong(K_ALERT + key, 0L)
+    fun setLastAlertAt(key: String, time: Long) = prefs.edit { putLong(K_ALERT + key, time) }
+
     var migratedV2: Boolean
         get() = prefs.getBoolean(K_MIGRATED_V2, false)
         set(v) = prefs.edit { putBoolean(K_MIGRATED_V2, v) }
@@ -62,6 +88,12 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
         private const val K_MIGRATED_V2 = "migrated_v2"
         private const val K_APP_LOCK = "app_lock"
         private const val K_ROAMING = "block_sms_roaming"
+        private const val K_ONBOARDED = "onboarded"
+        private const val K_IGNORED = "ignored_senders"
+        private const val K_HEALTH_DEST = "health_dest"
+        private const val K_HEARTBEAT = "daily_heartbeat"
+        private const val K_HEARTBEAT_DAY = "heartbeat_day"
+        private const val K_ALERT = "alert_"
         private const val K_SECRET = "secret_"
 
         @Volatile

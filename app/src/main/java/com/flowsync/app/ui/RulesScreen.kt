@@ -12,7 +12,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.flowsync.app.engine.Presets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -48,10 +54,36 @@ fun RulesScreen(nav: Nav) {
     val actions by remember { db.ruleDao().observeAllActions() }.collectAsState(initial = emptyList())
     val destinations by remember { db.destinationDao().observeAll() }.collectAsState(initial = emptyList())
     val destNames = destinations.associate { it.id to it.name }
+    var showPresets by remember { mutableStateOf(false) }
+
+    if (showPresets) {
+        AlertDialog(
+            onDismissRequest = { showPresets = false },
+            title = { Text(stringResource(R.string.presets_title)) },
+            text = {
+                Column {
+                    Hint(stringResource(R.string.presets_hint))
+                    Presets.ALL.forEach { preset ->
+                        TextButton(
+                            onClick = {
+                                showPresets = false
+                                nav.push("rule/preset/${preset.key}")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(preset.name, modifier = Modifier.fillMaxWidth()) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showPresets = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            ScreenTitle(stringResource(R.string.tab_rules))
+            ScreenTitle(stringResource(R.string.tab_rules)) {
+                TextButton(onClick = { showPresets = true }) { Text(stringResource(R.string.presets_title)) }
+            }
             val list = rules
             when {
                 list == null -> {}

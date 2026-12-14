@@ -17,6 +17,8 @@ data class RuleOptions(
     /** Minutes after midnight. */
     val start: Int = 9 * 60,
     val end: Int = 18 * 60,
+    /** Send only the one-time code instead of the whole message, when one is found. */
+    val otpOnly: Boolean = false,
 ) {
     fun toJson(): String = JSONObject().apply {
         put("trigger", trigger)
@@ -26,6 +28,7 @@ data class RuleOptions(
         put("days", JSONArray(days.sorted()))
         put("start", start)
         put("end", end)
+        put("otpOnly", otpOnly)
     }.toString()
 
     /** True when the rule may run at [time]. A window that ends before it starts runs overnight. */
@@ -57,6 +60,7 @@ data class RuleOptions(
                     days = if (days == null) (1..7).toSet() else List(days.length()) { days.optInt(it) }.filter { it in 1..7 }.toSet(),
                     start = o.optInt("start", 9 * 60).coerceIn(0, 1439),
                     end = o.optInt("end", 18 * 60).coerceIn(0, 1439),
+                    otpOnly = o.optBoolean("otpOnly", false),
                 )
             } catch (e: Exception) {
                 RuleOptions()
@@ -72,12 +76,15 @@ data class DestConfig(
     val host: String = "smtp.gmail.com",
     val port: Int = 465,
     val user: String = "",
+    /** Destination to use when this one fails or there is no internet. Empty = none. */
+    val fallbackId: String = "",
 ) {
     fun toJson(): String = JSONObject().apply {
         put("template", template)
         put("host", host)
         put("port", port)
         put("user", user)
+        put("fallbackId", fallbackId)
     }.toString()
 
     companion object {
@@ -90,6 +97,7 @@ data class DestConfig(
                     host = o.optString("host", "smtp.gmail.com"),
                     port = o.optInt("port", 465),
                     user = o.optString("user", ""),
+                    fallbackId = o.optString("fallbackId", ""),
                 )
             } catch (e: Exception) {
                 DestConfig()

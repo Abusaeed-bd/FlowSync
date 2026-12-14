@@ -38,7 +38,7 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             source = job.source ?: Trigger.SMS,
         )
 
-        return when (val result = ActionRunner.run(applicationContext, dest, message)) {
+        return when (val result = ActionRunner.run(applicationContext, dest, message, jobId = jobId)) {
             SendResult.Ok -> {
                 jobs.markSent(jobId, attempt, now())
                 Result.success()
@@ -46,6 +46,7 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             is SendResult.Retry -> {
                 if (attempt >= MAX_ATTEMPTS) {
                     jobs.update(jobId, JobStatus.FAILED, attempt, result.reason, now())
+                    Forwarder.fallback(applicationContext, job, dest)
                     Result.failure()
                 } else {
                     jobs.update(jobId, JobStatus.RETRYING, attempt, result.reason, now())
@@ -54,10 +55,12 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             }
             is SendResult.Fail -> {
                 jobs.update(jobId, JobStatus.FAILED, attempt, result.reason, now())
+                Forwarder.fallback(applicationContext, job, dest)
                 Result.failure()
             }
             is SendResult.Migrated -> {
                 jobs.update(jobId, JobStatus.FAILED, attempt, "Telegram group ID changed", now())
+                Forwarder.fallback(applicationContext, job, dest)
                 Result.failure()
             }
         }

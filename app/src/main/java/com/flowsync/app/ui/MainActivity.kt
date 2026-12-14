@@ -2,6 +2,7 @@ package com.flowsync.app.ui
 
 import android.app.Activity
 import android.app.KeyguardManager
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,7 +17,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.flowsync.app.data.AppDatabase
 import com.flowsync.app.data.SettingsStore
+import com.flowsync.app.data.UiPrefs
+import com.flowsync.app.health.HealthWorker
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -52,8 +56,14 @@ import com.flowsync.app.engine.LegacyMigration
 import com.flowsync.app.ui.theme.FlowSyncTheme
 
 class MainActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        // Use the language chosen in Settings (or the phone's language).
+        super.attachBaseContext(UiPrefs.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UiPrefs.load(this)
         enableEdgeToEdge()
         setContent {
             FlowSyncTheme { FlowSyncRoot() }
@@ -71,10 +81,20 @@ class Nav(private val get: () -> String, private val set: (String) -> Unit) {
 @Composable
 private fun FlowSyncRoot() {
     val context = LocalContext.current
-    LaunchedEffect(Unit) { LegacyMigration.ensure(context.applicationContext) }
+    val settings = remember { SettingsStore.get(context) }
+    // null = still checking; existing users with destinations skip the first-run setup.
+    var onboarded by remember { mutableStateOf<Boolean?>(if (settings.onboarded) true else null) }
+    LaunchedEffect(Unit) {
+        LegacyMigration.ensure(context.applicationContext)
+        HealthWorker.schedule(context.applicationContext)
+        if (onboarded == null) {
+            val hasSetup = AppDatabase.get(context).destinationDao().all().isNotEmpty()
+            if (hasSetup) settings.onboarded = true
+            onboarded = hasSetup
+        }
+    }
 
     // App lock: ask for the phone's screen lock on open and after 30 s in the background.
-    val settings = remember { SettingsStore.get(context) }
     var unlocked by rememberSaveable { mutableStateOf(false) }
     var backgroundSince by remember { mutableLongStateOf(0L) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -96,6 +116,24 @@ private fun FlowSyncRoot() {
         LockScreen(onUnlocked = { unlocked = true })
         return
     }
+    when (onboarded) {
+        null -> {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {}
+            return
+        }
+        false -> {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    OnboardingScreen(onFinish = {
+                        settings.onboarded = true
+                        onboarded = true
+                    })
+                }
+            }
+            return
+        }
+        else -> {}
+    }
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var stackText by rememberSaveable { mutableStateOf("") }
@@ -110,7 +148,9 @@ private fun FlowSyncRoot() {
                     top == "destinations" -> DestinationsScreen(nav)
                     top.startsWith("dest/new/") -> DestinationEditorScreen(nav, id = null, newType = top.removePrefix("dest/new/"))
                     top.startsWith("dest/") -> DestinationEditorScreen(nav, id = top.removePrefix("dest/"), newType = null)
+                    top == "licenses" -> LicensesScreen(nav)
                     top == "rule/new" -> RuleEditorScreen(nav, id = null)
+                    top.startsWith("rule/preset/") -> RuleEditorScreen(nav, id = null, presetKey = top.removePrefix("rule/preset/"))
                     top.startsWith("rule/") -> RuleEditorScreen(nav, id = top.removePrefix("rule/"))
                     else -> LaunchedEffect(top) { nav.pop() }
                 }

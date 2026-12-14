@@ -9,6 +9,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.flowsync.app.data.UiPrefs
 
 // Design tokens from the FlowSync spec: one brand blue, everything else neutral.
 val BrandBlue = Color(0xFF2563EB)
@@ -73,10 +74,18 @@ private val FlowShapes = Shapes(
     large = RoundedCornerShape(24.dp),
 )
 
+/** True when the app is showing its dark colors (follows the user's theme choice). */
+@Composable
+fun isAppDark(): Boolean = when (UiPrefs.theme.value) {
+    UiPrefs.THEME_LIGHT -> false
+    UiPrefs.THEME_DARK -> true
+    else -> isSystemInDarkTheme()
+}
+
 @Composable
 fun FlowSyncTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+        colorScheme = if (isAppDark()) DarkColors else LightColors,
         shapes = FlowShapes,
         content = content,
     )

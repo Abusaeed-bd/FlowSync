@@ -15,6 +15,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -39,6 +41,8 @@ import com.flowsync.app.data.JobStatus
 import com.flowsync.app.data.SettingsStore
 import com.flowsync.app.util.Permissions
 import java.util.Calendar
+
+private val recentTime = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault())
 
 private fun startOfToday(): Long = Calendar.getInstance().apply {
     set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
@@ -67,7 +71,10 @@ fun HomeScreen(nav: Nav, openTab: (Int) -> Unit) {
 
     val since = remember(refresh) { startOfToday() }
     val activeRules by remember { db.ruleDao().observeActiveCount() }.collectAsState(initial = 0)
-    val sentToday by remember(since) { db.jobDao().observeCount(JobStatus.SENT, since) }.collectAsState(initial = 0)
+    val sentToday by remember(since) { db.jobDao().observeSentCount(since) }.collectAsState(initial = 0)
+    val recent by remember { db.jobDao().observeRecent(5) }.collectAsState(initial = emptyList())
+    // The Quick Settings tile can change this while the app is in the background.
+    LaunchedEffect(refresh) { enabled = settings.enabled }
     val failedToday by remember(since) { db.jobDao().observeCount(JobStatus.FAILED, since) }.collectAsState(initial = 0)
     val destinations by remember { db.destinationDao().observeAll() }.collectAsState(initial = null)
 
@@ -135,6 +142,24 @@ fun HomeScreen(nav: Nav, openTab: (Int) -> Unit) {
                 Button(onClick = { nav.push("destinations") }, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.dest_add))
                 }
+            }
+        }
+
+        if (recent.isNotEmpty()) {
+            SectionCard(title = stringResource(R.string.home_recent)) {
+                recent.forEach { job ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(job.sender, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                            Hint(
+                                (if (job.destinationType == "-") job.lastError.orEmpty() else "→ " + job.destinationName) +
+                                    "  ·  " + recentTime.format(java.util.Date(job.createdAt)),
+                            )
+                        }
+                        StatusChip(job.status)
+                    }
+                }
+                TextButton(onClick = { openTab(2) }) { Text(stringResource(R.string.home_see_all)) }
             }
         }
 

@@ -55,6 +55,7 @@ import com.flowsync.app.data.RuleEntity
 import com.flowsync.app.data.RuleOptions
 import com.flowsync.app.data.Trigger
 import com.flowsync.app.notify.NotifListener
+import com.flowsync.app.engine.Presets
 import com.flowsync.app.engine.RuleEvaluator
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -68,7 +69,7 @@ private data class CondDraft(
 )
 
 @Composable
-fun RuleEditorScreen(nav: Nav, id: String?) {
+fun RuleEditorScreen(nav: Nav, id: String?, presetKey: String? = null) {
     val context = LocalContext.current
     val db = remember { AppDatabase.get(context) }
     val scope = rememberCoroutineScope()
@@ -93,6 +94,19 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
     var startMin by remember { mutableIntStateOf(9 * 60) }
     var endMin by remember { mutableIntStateOf(18 * 60) }
     var showAppPicker by remember { mutableStateOf(false) }
+    var otpOnly by remember { mutableStateOf(false) }
+    // Everything beyond name / conditions / destinations stays folded away until asked for.
+    var showAdvanced by remember { mutableStateOf(false) }
+
+    LaunchedEffect(presetKey) {
+        val preset = presetKey?.let { Presets.get(it) } ?: return@LaunchedEffect
+        name = preset.name
+        logic = preset.logic
+        otpOnly = preset.otpOnly
+        conditions.clear()
+        conditions.addAll(preset.conditions.map { CondDraft(field = it.field, op = it.op, value = it.value) })
+        if (preset.otpOnly || preset.logic == Logic.OR) showAdvanced = true
+    }
 
     var sampleSender by remember { mutableStateOf("") }
     var sampleBody by remember { mutableStateOf("") }
@@ -120,6 +134,8 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
             days.clear(); days.addAll(o.days.sorted())
             startMin = o.start
             endMin = o.end
+            otpOnly = o.otpOnly
+            showAdvanced = o.sim >= 0 || o.scheduleOn || o.otpOnly || rule.logic == Logic.OR || rule.priority != 100
             conditions.clear()
             conditions.addAll(db.ruleDao().conditions(id).map { CondDraft(it.id, it.field, it.operator, it.value, it.caseSensitive) })
             selected.clear()
@@ -144,6 +160,7 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
         days = days.toSet(),
         start = startMin,
         end = endMin,
+        otpOnly = otpOnly,
     ).toJson()
 
     fun validate(): String? {
@@ -250,6 +267,7 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
                     )
                 }
                 if (trigger == Trigger.SMS) {
+                    if (showAdvanced) {
                     Hint(stringResource(R.string.rule_sim))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(-1 to R.string.sim_any, 0 to R.string.sim_1, 1 to R.string.sim_2).forEach { (value, label) ->
@@ -257,6 +275,7 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
                         }
                     }
                     if (sim >= 0) Hint(stringResource(R.string.rule_sim_hint))
+                    }
                 } else {
                     val listenerOn = remember(showAppPicker) { NotifListener.isEnabled(context) }
                     if (!listenerOn) {
@@ -275,7 +294,7 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
                     Hint(stringResource(R.string.rule_notif_fields))
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (showAdvanced && conditions.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = logic == Logic.AND,
                         onClick = { logic = Logic.AND },
@@ -294,14 +313,21 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
                     if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     ConditionRow(
                         draft = c,
+                        showCase = showAdvanced,
                         onChange = { conditions[index] = it },
                         onRemove = { conditions.removeAt(index) },
                     )
                 }
                 if (conditions.size < 10) {
-                    TextButton(onClick = { conditions.add(CondDraft()) }) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Text(stringResource(R.string.rule_add_condition))
+                    Row {
+                        TextButton(onClick = { conditions.add(CondDraft(field = Field.SENDER, op = Op.EQUALS)) }) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Text(stringResource(R.string.cond_add_sender))
+                        }
+                        TextButton(onClick = { conditions.add(CondDraft(field = Field.BODY, op = Op.CONTAINS)) }) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Text(stringResource(R.string.cond_add_word))
+                        }
                     }
                 }
             }
@@ -326,6 +352,15 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
                 TextButton(onClick = { nav.push("destinations") }) {
                     Text(stringResource(R.string.dest_manage))
                 }
+            }
+
+            TextButton(onClick = { showAdvanced = !showAdvanced }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(if (showAdvanced) R.string.rule_less_options else R.string.rule_more_options))
+            }
+
+            if (showAdvanced) {
+            SectionCard(title = stringResource(R.string.rule_otp_title)) {
+                SwitchRow(stringResource(R.string.rule_otp_only), otpOnly, stringResource(R.string.rule_otp_hint)) { otpOnly = it }
             }
 
             SectionCard(title = stringResource(R.string.schedule_title)) {
@@ -395,6 +430,8 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
                 }
             }
 
+            }
+
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
 
             Button(onClick = { save() }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.save)) }
@@ -440,7 +477,7 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
 }
 
 @Composable
-private fun ConditionRow(draft: CondDraft, onChange: (CondDraft) -> Unit, onRemove: () -> Unit) {
+private fun ConditionRow(draft: CondDraft, showCase: Boolean, onChange: (CondDraft) -> Unit, onRemove: () -> Unit) {
     val regexBad = draft.op == Op.REGEX && draft.value.isNotEmpty() && !RuleEvaluator.isValidRegex(draft.value)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -476,7 +513,7 @@ private fun ConditionRow(draft: CondDraft, onChange: (CondDraft) -> Unit, onRemo
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (showCase) Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = draft.caseSensitive, onCheckedChange = { onChange(draft.copy(caseSensitive = it)) })
             Text(stringResource(R.string.cond_match_case), style = MaterialTheme.typography.bodyMedium)
         }

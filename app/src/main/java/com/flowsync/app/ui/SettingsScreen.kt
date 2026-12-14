@@ -53,6 +53,16 @@ import com.flowsync.app.R
 import com.flowsync.app.data.AppDatabase
 import com.flowsync.app.data.SettingsStore
 import com.flowsync.app.util.Permissions
+import android.app.Activity
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableStateListOf
+import com.flowsync.app.data.UiPrefs
+import com.flowsync.app.health.HealthWorker
 
 @Composable
 fun SettingsScreen(nav: Nav) {
@@ -61,6 +71,11 @@ fun SettingsScreen(nav: Nav) {
     val db = remember { AppDatabase.get(context) }
     val destinations by remember { db.destinationDao().observeAll() }.collectAsState(initial = emptyList())
     var showPreview by remember { mutableStateOf(settings.showPreview) }
+    val ignored = remember { mutableStateListOf<String>().apply { addAll(settings.ignoredSenders) } }
+    var newIgnored by remember { mutableStateOf("") }
+    var healthDest by remember { mutableStateOf(settings.healthDestinationId) }
+    var heartbeat by remember { mutableStateOf(settings.dailyHeartbeat) }
+    var language by remember { mutableStateOf(UiPrefs.language(context)) }
     var appLock by remember { mutableStateOf(settings.appLock) }
     var blockRoaming by remember { mutableStateOf(settings.blockSmsRoaming) }
     var includeSecrets by remember { mutableStateOf(false) }
@@ -137,6 +152,43 @@ fun SettingsScreen(nav: Nav) {
                 }
             }
 
+            SectionCard(title = stringResource(R.string.appearance_title)) {
+                Hint(stringResource(R.string.theme_label))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        UiPrefs.THEME_SYSTEM to R.string.option_system,
+                        UiPrefs.THEME_LIGHT to R.string.theme_light,
+                        UiPrefs.THEME_DARK to R.string.theme_dark,
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = UiPrefs.theme.value == key,
+                            onClick = { UiPrefs.setTheme(context, key) },
+                            label = { Text(stringResource(label)) },
+                        )
+                    }
+                }
+                Hint(stringResource(R.string.language_label))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        UiPrefs.LANG_SYSTEM to stringResource(R.string.option_system),
+                        UiPrefs.LANG_BN to "বাংলা",
+                        UiPrefs.LANG_EN to "English",
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = language == key,
+                            onClick = {
+                                if (language != key) {
+                                    language = key
+                                    UiPrefs.setLanguage(context, key)
+                                    (context as? Activity)?.recreate()
+                                }
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+
             SectionCard(title = stringResource(R.string.notif_access_title)) {
                 Text(
                     stringResource(if (notifAccess) R.string.notif_access_on else R.string.notif_access_off),
@@ -171,6 +223,59 @@ fun SettingsScreen(nav: Nav) {
                     settings.showPreview = it
                 }
                 Hint(stringResource(R.string.privacy_note))
+            }
+
+            SectionCard(title = stringResource(R.string.ignore_title)) {
+                Hint(stringResource(R.string.ignore_hint))
+                ignored.forEach { sender ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(sender, modifier = Modifier.weight(1f))
+                        IconButton(onClick = {
+                            ignored.remove(sender)
+                            settings.ignoredSenders = ignored.toList()
+                        }) { Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove)) }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = newIgnored,
+                        onValueChange = { newIgnored = it.take(60) },
+                        placeholder = { Text(stringResource(R.string.cond_sender_hint)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions.Default,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = {
+                        val v = newIgnored.trim()
+                        if (v.isNotEmpty() && ignored.none { it.equals(v, ignoreCase = true) }) {
+                            ignored.add(v)
+                            settings.ignoredSenders = ignored.toList()
+                        }
+                        newIgnored = ""
+                    }) { Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.settings_add)) }
+                }
+            }
+
+            SectionCard(title = stringResource(R.string.health_title)) {
+                Hint(stringResource(R.string.health_hint))
+                val none = stringResource(R.string.health_off)
+                OptionPicker(
+                    options = listOf("") + destinations.map { it.id },
+                    selected = if (destinations.any { it.id == healthDest }) healthDest else "",
+                    label = { key -> destinations.firstOrNull { it.id == key }?.let { it.name + " · " + destTypeLabel(it.type) } ?: none },
+                    onSelect = {
+                        healthDest = it
+                        settings.healthDestinationId = it
+                        HealthWorker.schedule(context.applicationContext)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (healthDest.isNotEmpty()) {
+                    SwitchRow(stringResource(R.string.heartbeat_title), heartbeat, stringResource(R.string.heartbeat_hint)) {
+                        heartbeat = it
+                        settings.dailyHeartbeat = it
+                    }
+                }
             }
 
             SectionCard(title = stringResource(R.string.backup_title)) {
@@ -219,7 +324,11 @@ fun SettingsScreen(nav: Nav) {
 
             SectionCard(title = stringResource(R.string.about_title)) {
                 Text(stringResource(R.string.about_version, version), style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.copyright_line), style = MaterialTheme.typography.bodyMedium)
                 Hint(stringResource(R.string.about_free))
+                OutlinedButton(onClick = { nav.push("licenses") }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.licenses_title))
+                }
             }
         }
     }

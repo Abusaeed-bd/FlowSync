@@ -1,6 +1,8 @@
 package com.flowsync.app.forward
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
@@ -10,6 +12,8 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.flowsync.app.data.AppDatabase
+import com.flowsync.app.data.DestConfig
+import com.flowsync.app.data.DestinationEntity
 import com.flowsync.app.data.DestType
 import com.flowsync.app.data.EventEntity
 import com.flowsync.app.data.JobEntity
@@ -19,6 +23,7 @@ import com.flowsync.app.data.SettingsStore
 import com.flowsync.app.data.Trigger
 import com.flowsync.app.engine.LegacyMigration
 import com.flowsync.app.engine.RuleEvaluator
+import com.flowsync.app.engine.TextTools
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -59,6 +64,11 @@ object Forwarder {
             return 0
         }
 
+        if (settings.ignoredSenders.any { TextTools.matchesSender(sms.sender, it) }) {
+            if (isSms) db.jobDao().insertAll(listOf(skipped(sms, preview, now, "Sender is on the ignore list")))
+            return 0
+        }
+
         // Rules for this kind of event, SIM and time of day.
         val candidates = db.ruleDao().enabledRules().filter { rule ->
             val o = RuleOptions.parse(rule.options)
@@ -78,12 +88,17 @@ object Forwarder {
 
         val jobs = mutableListOf<JobEntity>()
         val usedDestinations = mutableSetOf<String>()
+        val online = hasInternet(context)
         for (rule in candidates) {
             val conditions = db.ruleDao().conditions(rule.id)
             if (!RuleEvaluator.matches(rule.logic, conditions, sms.sender, sms.body)) continue
+            val options = RuleOptions.parse(rule.options)
+            val payload = if (options.otpOnly) TextTools.extractOtp(sms.body)?.let { "OTP: $it" } ?: sms.body else sms.body
             for (action in db.ruleDao().actions(rule.id)) {
-                val dest = db.destinationDao().get(action.destinationId) ?: continue
-                if (!dest.enabled) continue
+                val primary = db.destinationDao().get(action.destinationId) ?: continue
+                if (!primary.enabled) continue
+                // No internet right now: go straight to the backup destination, if one is set.
+                val dest = if (!online && needsInternet(primary)) backupFor(context, primary) ?: primary else primary
                 // Never send a message back to the number it came from.
                 if (dest.type == DestType.SMS && RuleEvaluator.samePhone(dest.target, sms.sender)) continue
                 // One delivery per destination, even if several rules point to it.
@@ -98,7 +113,7 @@ object Forwarder {
                     destinationType = dest.type,
                     sender = sms.sender,
                     preview = preview,
-                    payload = sms.body,
+                    payload = payload,
                     eventTime = sms.time,
                     subId = sms.subId,
                     slot = sms.slot,
@@ -120,6 +135,44 @@ object Forwarder {
         jobs.forEach { enqueue(context, it.id, it.destinationType) }
         return jobs.size
     }
+
+    /** Called when a delivery has failed for good: sends the same message to the backup destination once. */
+    suspend fun fallback(context: Context, job: JobEntity, failed: DestinationEntity) {
+        if (job.parentJobId != null || job.payload == null) return
+        val backup = backupFor(context, failed) ?: return
+        val now = System.currentTimeMillis()
+        val copy = job.copy(
+            id = UUID.randomUUID().toString(),
+            destinationId = backup.id,
+            destinationName = backup.name,
+            destinationType = backup.type,
+            status = JobStatus.QUEUED,
+            attempts = 0,
+            lastError = null,
+            createdAt = now,
+            updatedAt = now,
+            parentJobId = job.id,
+        )
+        AppDatabase.get(context).jobDao().insertAll(listOf(copy))
+        enqueue(context, copy.id, copy.destinationType)
+    }
+
+    private suspend fun backupFor(context: Context, dest: DestinationEntity): DestinationEntity? {
+        val id = DestConfig.parse(dest.config).fallbackId
+        if (id.isBlank() || id == dest.id) return null
+        return AppDatabase.get(context).destinationDao().get(id)?.takeIf { it.enabled }
+    }
+
+    private fun needsInternet(dest: DestinationEntity) = dest.type != DestType.SMS
+
+    private fun hasInternet(context: Context): Boolean =
+        try {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (e: Exception) {
+            true
+        }
 
     /** Manual retry from the Activity screen. */
     suspend fun retry(context: Context, jobId: String) {

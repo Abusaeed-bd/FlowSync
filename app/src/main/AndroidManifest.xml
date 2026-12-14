@@ -45,6 +45,23 @@
             </intent-filter>
         </receiver>
 
+        <!-- "Sent" and "delivered" reports for forwarded SMS. Only FlowSync can send these. -->
+        <receiver
+            android:name=".sms.SmsStatusReceiver"
+            android:exported="false" />
+
+        <!-- Quick Settings tile to pause / resume forwarding. -->
+        <service
+            android:name=".tile.FlowSyncTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_flow"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- Only active after the user grants notification access in system settings. -->
         <service
             android:name=".notify.NotifListener"

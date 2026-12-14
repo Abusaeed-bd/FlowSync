@@ -11,7 +11,7 @@ import com.flowsync.app.data.SettingsStore
 /** Sends one message to one destination. Used by the background worker and by the Test button. */
 object ActionRunner {
 
-    suspend fun run(context: Context, dest: DestinationEntity, msg: OutgoingMessage): SendResult {
+    suspend fun run(context: Context, dest: DestinationEntity, msg: OutgoingMessage, jobId: String? = null): SendResult {
         val settings = SettingsStore.get(context)
         val config = DestConfig.parse(dest.config)
         return when (dest.type) {
@@ -33,7 +33,7 @@ object ActionRunner {
                 if (settings.blockSmsRoaming && isRoaming(context, msg.subId)) {
                     SendResult.Fail("Not sent: phone is roaming (change in Settings)")
                 } else {
-                    SmsSender.send(context, dest.target, Formatter.sms(msg, config.template), msg.subId)
+                    SmsSender.send(context, dest.target, Formatter.sms(msg, config.template), msg.subId, jobId)
                 }
             }
             DestType.EMAIL -> EmailSender.send(

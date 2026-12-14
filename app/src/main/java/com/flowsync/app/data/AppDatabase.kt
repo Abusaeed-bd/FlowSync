@@ -53,6 +53,7 @@ object JobStatus {
     const val QUEUED = "QUEUED"
     const val RETRYING = "RETRYING"
     const val SENT = "SENT"
+    const val DELIVERED = "DELIVERED"
     const val FAILED = "FAILED"
     const val SKIPPED = "SKIPPED"
 }
@@ -138,6 +139,8 @@ data class JobEntity(
     val updatedAt: Long,
     /** SMS or NOTIFICATION. Null for rows from version 0.2 (SMS). */
     val source: String? = null,
+    /** Set when this job is the backup delivery of another job. */
+    val parentJobId: String? = null,
 )
 
 @Dao
@@ -284,6 +287,18 @@ interface JobDao {
     @Query("SELECT * FROM jobs ORDER BY createdAt DESC LIMIT 500")
     fun observe(): Flow<List<JobEntity>>
 
+    @Query("SELECT * FROM jobs ORDER BY createdAt DESC LIMIT :limit")
+    fun observeRecent(limit: Int): Flow<List<JobEntity>>
+
+    @Query("SELECT COUNT(*) FROM jobs WHERE status IN ('SENT', 'DELIVERED') AND createdAt >= :since")
+    fun observeSentCount(since: Long): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM jobs WHERE status = 'FAILED' AND updatedAt >= :since")
+    suspend fun failedSince(since: Long): Int
+
+    @Query("UPDATE jobs SET status = 'DELIVERED', updatedAt = :now WHERE id = :id AND status = 'SENT'")
+    suspend fun markDelivered(id: String, now: Long)
+
     @Query("UPDATE jobs SET status = :status, attempts = :attempts, lastError = :error, updatedAt = :now WHERE id = :id")
     suspend fun update(id: String, status: String, attempts: Int, error: String?, now: Long)
 
@@ -308,7 +323,7 @@ interface JobDao {
         RuleEntity::class, ConditionEntity::class, DestinationEntity::class,
         RuleActionEntity::class, EventEntity::class, JobEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -330,6 +345,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** 0.3 → 0.4: one nullable column for backup deliveries. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE jobs ADD COLUMN parentJobId TEXT")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -339,7 +361,7 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     // Version 1 only held the old activity log; settings are carried over by LegacyMigration.
                     .fallbackToDestructiveMigrationFrom(1)
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

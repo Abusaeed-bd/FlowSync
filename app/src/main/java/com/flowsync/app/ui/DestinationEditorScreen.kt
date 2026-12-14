@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,8 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
     var smtpHost by remember { mutableStateOf("smtp.gmail.com") }
     var smtpPort by remember { mutableStateOf("465") }
     var smtpUser by remember { mutableStateOf("") }
+    var fallbackId by remember { mutableStateOf("") }
+    val allDestinations by remember { db.destinationDao().observeAll() }.collectAsState(initial = emptyList())
 
     LaunchedEffect(id) {
         if (id != null) {
@@ -90,6 +93,7 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
             smtpHost = cfg.host
             smtpPort = cfg.port.toString()
             smtpUser = cfg.user
+            fallbackId = cfg.fallbackId
             loaded = true
         }
     }
@@ -160,6 +164,7 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
                 host = smtpHost.trim(),
                 port = smtpPort.toIntOrNull() ?: 465,
                 user = smtpUser.trim(),
+                fallbackId = fallbackId,
             ).toJson(),
         )
         db.destinationDao().upsert(entity)
@@ -306,6 +311,21 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Hint(stringResource(R.string.template_help))
+                }
+            }
+
+            val others = allDestinations.filter { it.id != destId }
+            if (others.isNotEmpty()) {
+                SectionCard(title = stringResource(R.string.fallback_title)) {
+                    val none = stringResource(R.string.fallback_none)
+                    OptionPicker(
+                        options = listOf("") + others.map { it.id },
+                        selected = if (others.any { it.id == fallbackId }) fallbackId else "",
+                        label = { key -> others.firstOrNull { it.id == key }?.let { it.name + " · " + destTypeLabel(it.type) } ?: none },
+                        onSelect = { fallbackId = it },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Hint(stringResource(R.string.fallback_hint))
                 }
             }
 
