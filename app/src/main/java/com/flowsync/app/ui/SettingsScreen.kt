@@ -1,8 +1,29 @@
 package com.flowsync.app.ui
 
+import android.app.KeyguardManager
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.flowsync.app.data.Backup
+import com.flowsync.app.notify.NotifListener
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,6 +61,58 @@ fun SettingsScreen(nav: Nav) {
     val db = remember { AppDatabase.get(context) }
     val destinations by remember { db.destinationDao().observeAll() }.collectAsState(initial = emptyList())
     var showPreview by remember { mutableStateOf(settings.showPreview) }
+    var appLock by remember { mutableStateOf(settings.appLock) }
+    var blockRoaming by remember { mutableStateOf(settings.blockSmsRoaming) }
+    var includeSecrets by remember { mutableStateOf(false) }
+    var pendingImport by remember { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refresh++ }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val notifAccess = remember(refresh) { NotifListener.isEnabled(context) }
+
+    val msgNoLock = stringResource(R.string.lock_no_screen_lock)
+    val msgExported = stringResource(R.string.backup_exported)
+    val msgFailed = stringResource(R.string.backup_failed)
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = try {
+                    val json = Backup.export(context, includeSecrets)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                    }
+                    true
+                } catch (e: Exception) {
+                    false
+                }
+                Toast.makeText(context, if (ok) msgExported else msgFailed, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                pendingImport = try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            val bytes = input.readBytes()
+                            if (bytes.size > 2_000_000) null else String(bytes, Charsets.UTF_8)
+                        }
+                    }
+                } catch (e: Exception) {
+                    null
+                }
+                if (pendingImport == null) Toast.makeText(context, msgFailed, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     val version = remember {
         try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
@@ -64,6 +137,30 @@ fun SettingsScreen(nav: Nav) {
                 }
             }
 
+            SectionCard(title = stringResource(R.string.notif_access_title)) {
+                Text(
+                    stringResource(if (notifAccess) R.string.notif_access_on else R.string.notif_access_off),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (notifAccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Hint(stringResource(R.string.notif_access_hint))
+                OutlinedButton(onClick = { NotifListener.openSettings(context) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.notif_access_btn))
+                }
+            }
+
+            SectionCard(title = stringResource(R.string.security_title)) {
+                SwitchRow(stringResource(R.string.lock_title), appLock, stringResource(R.string.lock_hint)) { on ->
+                    val km = context.getSystemService(KeyguardManager::class.java)
+                    if (on && km?.isDeviceSecure != true) {
+                        Toast.makeText(context, msgNoLock, Toast.LENGTH_LONG).show()
+                    } else {
+                        appLock = on
+                        settings.appLock = on
+                    }
+                }
+            }
+
             SectionCard(title = stringResource(R.string.privacy_title)) {
                 SwitchRow(
                     stringResource(R.string.privacy_preview),
@@ -76,7 +173,31 @@ fun SettingsScreen(nav: Nav) {
                 Hint(stringResource(R.string.privacy_note))
             }
 
+            SectionCard(title = stringResource(R.string.backup_title)) {
+                Hint(stringResource(R.string.backup_hint))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = includeSecrets, onCheckedChange = { includeSecrets = it })
+                    Text(stringResource(R.string.backup_include_secrets), style = MaterialTheme.typography.bodyMedium)
+                }
+                if (includeSecrets) Hint(stringResource(R.string.backup_secrets_warning), color = MaterialTheme.colorScheme.error)
+                OutlinedButton(
+                    onClick = {
+                        val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                        exportLauncher.launch("FlowSync-backup-$stamp.json")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(stringResource(R.string.backup_export)) }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(stringResource(R.string.backup_import)) }
+            }
+
             SectionCard(title = stringResource(R.string.device_title)) {
+                SwitchRow(stringResource(R.string.roaming_title), blockRoaming, stringResource(R.string.roaming_hint)) {
+                    blockRoaming = it
+                    settings.blockSmsRoaming = it
+                }
                 Hint(stringResource(R.string.battery_oem))
                 OutlinedButton(onClick = { Permissions.openBatterySettings(context) }, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.battery_btn))
@@ -101,5 +222,30 @@ fun SettingsScreen(nav: Nav) {
                 Hint(stringResource(R.string.about_free))
             }
         }
+    }
+
+    val importText = pendingImport
+    if (importText != null) {
+        val msgImported = stringResource(R.string.backup_imported)
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text(stringResource(R.string.backup_import_title)) },
+            text = { Text(stringResource(R.string.backup_import_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingImport = null
+                    scope.launch {
+                        val message = try {
+                            val (rules, dests) = Backup.import(context, importText)
+                            String.format(msgImported, rules, dests)
+                        } catch (e: Exception) {
+                            msgFailed + ": " + (e.message ?: "")
+                        }
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    }
+                }) { Text(stringResource(R.string.backup_import_confirm), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingImport = null }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 }

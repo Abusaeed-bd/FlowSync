@@ -93,6 +93,8 @@ fun RulesScreen(nav: Nav) {
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val extra = optionsSummary(rule.options)
+                            if (extra.isNotEmpty()) Hint(extra)
                             Hint(
                                 if (ruleDests.isEmpty()) stringResource(R.string.rule_no_destinations)
                                 else "→ " + ruleDests.joinToString(", "),

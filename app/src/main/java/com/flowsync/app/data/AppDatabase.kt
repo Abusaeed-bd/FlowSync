@@ -12,6 +12,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 object Field {
@@ -38,6 +40,13 @@ object DestType {
     const val TELEGRAM = "TELEGRAM"
     const val SMS = "SMS"
     const val WEBHOOK = "WEBHOOK"
+    const val EMAIL = "EMAIL"
+    val ALL = listOf(TELEGRAM, SMS, EMAIL, WEBHOOK)
+}
+
+object Trigger {
+    const val SMS = "SMS"
+    const val NOTIFICATION = "NOTIFICATION"
 }
 
 object JobStatus {
@@ -57,6 +66,8 @@ data class RuleEntity(
     val logic: String,
     val createdAt: Long,
     val updatedAt: Long,
+    /** JSON from RuleOptions: trigger, SIM filter, apps, schedule. Null = defaults. */
+    val options: String? = null,
 )
 
 @Entity(tableName = "rule_conditions", indices = [Index("ruleId")])
@@ -81,6 +92,8 @@ data class DestinationEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val verifiedAt: Long?,
+    /** JSON from DestConfig: message template, email server. Null = defaults. */
+    val config: String? = null,
 )
 
 @Entity(tableName = "rule_actions", indices = [Index("ruleId"), Index("destinationId")])
@@ -123,6 +136,8 @@ data class JobEntity(
     val lastError: String?,
     val createdAt: Long,
     val updatedAt: Long,
+    /** SMS or NOTIFICATION. Null for rows from version 0.2 (SMS). */
+    val source: String? = null,
 )
 
 @Dao
@@ -144,6 +159,24 @@ abstract class RuleDao {
 
     @Query("SELECT * FROM rules WHERE id = :id")
     abstract suspend fun get(id: String): RuleEntity?
+
+    @Query("SELECT * FROM rules ORDER BY priority ASC, createdAt ASC")
+    abstract suspend fun allRules(): List<RuleEntity>
+
+    @Query("SELECT * FROM rule_conditions ORDER BY position ASC")
+    abstract suspend fun allConditions(): List<ConditionEntity>
+
+    @Query("SELECT * FROM rule_actions ORDER BY position ASC")
+    abstract suspend fun allActions(): List<RuleActionEntity>
+
+    @Query("DELETE FROM rules")
+    abstract suspend fun deleteAllRules()
+
+    @Query("DELETE FROM rule_conditions")
+    abstract suspend fun deleteAllConditions()
+
+    @Query("DELETE FROM rule_actions")
+    abstract suspend fun deleteAllActions()
 
     @Query("SELECT * FROM rule_conditions WHERE ruleId = :ruleId ORDER BY position ASC")
     abstract suspend fun conditions(ruleId: String): List<ConditionEntity>
@@ -196,6 +229,12 @@ abstract class DestinationDao {
 
     @Query("SELECT * FROM destinations WHERE id = :id")
     abstract suspend fun get(id: String): DestinationEntity?
+
+    @Query("SELECT * FROM destinations ORDER BY createdAt ASC")
+    abstract suspend fun all(): List<DestinationEntity>
+
+    @Query("DELETE FROM destinations")
+    abstract suspend fun deleteAll()
 
     @Upsert
     abstract suspend fun upsert(destination: DestinationEntity)
@@ -269,7 +308,7 @@ interface JobDao {
         RuleEntity::class, ConditionEntity::class, DestinationEntity::class,
         RuleActionEntity::class, EventEntity::class, JobEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -282,6 +321,15 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var instance: AppDatabase? = null
 
+        /** 0.2 → 0.3: new nullable columns only, so every rule and destination is kept. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE rules ADD COLUMN options TEXT")
+                db.execSQL("ALTER TABLE destinations ADD COLUMN config TEXT")
+                db.execSQL("ALTER TABLE jobs ADD COLUMN source TEXT")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -291,6 +339,7 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     // Version 1 only held the old activity log; settings are carried over by LegacyMigration.
                     .fallbackToDestructiveMigrationFrom(1)
+                    .addMigrations(MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

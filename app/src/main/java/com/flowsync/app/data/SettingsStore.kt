@@ -22,6 +22,16 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(K_PREVIEW, false)
         set(v) = prefs.edit { putBoolean(K_PREVIEW, v) }
 
+    /** Ask for the phone's screen lock when FlowSync opens. */
+    var appLock: Boolean
+        get() = prefs.getBoolean(K_APP_LOCK, false)
+        set(v) = prefs.edit { putBoolean(K_APP_LOCK, v) }
+
+    /** Don't send SMS forwards while the phone is roaming. */
+    var blockSmsRoaming: Boolean
+        get() = prefs.getBoolean(K_ROAMING, true)
+        set(v) = prefs.edit { putBoolean(K_ROAMING, v) }
+
     var migratedV2: Boolean
         get() = prefs.getBoolean(K_MIGRATED_V2, false)
         set(v) = prefs.edit { putBoolean(K_MIGRATED_V2, v) }
@@ -50,6 +60,8 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
         private const val K_ENABLED = "enabled"
         private const val K_PREVIEW = "show_preview"
         private const val K_MIGRATED_V2 = "migrated_v2"
+        private const val K_APP_LOCK = "app_lock"
+        private const val K_ROAMING = "block_sms_roaming"
         private const val K_SECRET = "secret_"
 
         @Volatile

@@ -1,6 +1,22 @@
 package com.flowsync.app.ui
 
+import android.app.Activity
+import android.app.KeyguardManager
 import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Button
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.flowsync.app.data.SettingsStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -57,6 +73,30 @@ private fun FlowSyncRoot() {
     val context = LocalContext.current
     LaunchedEffect(Unit) { LegacyMigration.ensure(context.applicationContext) }
 
+    // App lock: ask for the phone's screen lock on open and after 30 s in the background.
+    val settings = remember { SettingsStore.get(context) }
+    var unlocked by rememberSaveable { mutableStateOf(false) }
+    var backgroundSince by remember { mutableLongStateOf(0L) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> backgroundSince = System.currentTimeMillis()
+                Lifecycle.Event.ON_START -> {
+                    if (backgroundSince > 0 && System.currentTimeMillis() - backgroundSince > 30_000) unlocked = false
+                    backgroundSince = 0L
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    if (settings.appLock && !unlocked) {
+        LockScreen(onUnlocked = { unlocked = true })
+        return
+    }
+
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var stackText by rememberSaveable { mutableStateOf("") }
     val nav = Nav({ stackText }, { stackText = it })
@@ -107,6 +147,35 @@ private fun FlowSyncRoot() {
                 2 -> ActivityScreen()
                 else -> SettingsScreen(nav)
             }
+        }
+    }
+}
+
+@Composable
+private fun LockScreen(onUnlocked: () -> Unit) {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == Activity.RESULT_OK) onUnlocked()
+    }
+    val title = stringResource(R.string.app_name)
+    val desc = stringResource(R.string.lock_prompt)
+    fun ask() {
+        val km = context.getSystemService(KeyguardManager::class.java)
+        @Suppress("DEPRECATION")
+        val intent = km?.createConfirmDeviceCredentialIntent(title, desc)
+        // No screen lock set on the phone: nothing to check against.
+        if (intent == null) onUnlocked() else launcher.launch(intent)
+    }
+    LaunchedEffect(Unit) { ask() }
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            Modifier.fillMaxSize().padding(32.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            BrandHeader()
+            Text(stringResource(R.string.lock_locked), style = MaterialTheme.typography.bodyLarge)
+            Button(onClick = { ask() }) { Text(stringResource(R.string.lock_unlock)) }
         }
     }
 }

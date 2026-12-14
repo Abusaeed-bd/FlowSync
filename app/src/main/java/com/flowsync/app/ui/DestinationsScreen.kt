@@ -61,7 +61,7 @@ fun DestinationsScreen(nav: Nav) {
 
             SectionCard(title = stringResource(R.string.dest_add)) {
                 Hint(stringResource(R.string.dest_add_hint))
-                listOf(DestType.TELEGRAM, DestType.SMS, DestType.WEBHOOK).forEach { type ->
+                DestType.ALL.forEach { type ->
                     OutlinedButton(onClick = { nav.push("dest/new/$type") }, modifier = Modifier.fillMaxWidth()) {
                         Text("+ " + destTypeLabel(type))
                     }

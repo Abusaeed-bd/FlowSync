@@ -3,6 +3,7 @@ package com.flowsync.app.ui
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.flowsync.app.R
 import com.flowsync.app.data.AppDatabase
+import com.flowsync.app.data.DestConfig
 import com.flowsync.app.data.DestType
 import com.flowsync.app.data.DestinationEntity
 import com.flowsync.app.data.SettingsStore
@@ -65,6 +67,10 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var deleteUses by remember { mutableIntStateOf(-1) }
+    var template by remember { mutableStateOf("") }
+    var smtpHost by remember { mutableStateOf("smtp.gmail.com") }
+    var smtpPort by remember { mutableStateOf("465") }
+    var smtpUser by remember { mutableStateOf("") }
 
     LaunchedEffect(id) {
         if (id != null) {
@@ -79,6 +85,11 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
             target = d.target
             enabled = d.enabled
             token = settings.secret(d.id)
+            val cfg = DestConfig.parse(d.config)
+            template = cfg.template
+            smtpHost = cfg.host
+            smtpPort = cfg.port.toString()
+            smtpUser = cfg.user
             loaded = true
         }
     }
@@ -88,6 +99,10 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
     val errChat = stringResource(R.string.dest_err_chat)
     val errPhone = stringResource(R.string.settings_invalid_number)
     val errUrl = stringResource(R.string.dest_err_url)
+    val errEmail = stringResource(R.string.dest_err_email)
+    val errSmtp = stringResource(R.string.dest_err_smtp)
+    val errPassword = stringResource(R.string.dest_err_password)
+    val emailRegex = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
     val msgSaved = stringResource(R.string.saved)
     val testSender = stringResource(R.string.test_sender)
     val testBody = stringResource(R.string.test_body)
@@ -109,6 +124,13 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
             }
             DestType.SMS -> if (PHONE_REGEX.matches(t)) null else errPhone
             DestType.WEBHOOK -> if (WebhookSender.isValidUrl(t)) null else errUrl
+            DestType.EMAIL -> when {
+                !emailRegex.matches(t) -> errEmail
+                smtpHost.isBlank() || (smtpPort.toIntOrNull() ?: 0) !in 1..65535 -> errSmtp
+                !emailRegex.matches(smtpUser.trim()) -> errEmail
+                token.isBlank() -> errPassword
+                else -> null
+            }
             else -> null
         }
     }
@@ -133,9 +155,15 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
             createdAt = existing?.createdAt ?: now,
             updatedAt = now,
             verifiedAt = if (changedTarget) null else existing?.verifiedAt,
+            config = DestConfig(
+                template = template.trim(),
+                host = smtpHost.trim(),
+                port = smtpPort.toIntOrNull() ?: 465,
+                user = smtpUser.trim(),
+            ).toJson(),
         )
         db.destinationDao().upsert(entity)
-        if (type == DestType.TELEGRAM) settings.setSecret(destId, token.trim())
+        if (type == DestType.TELEGRAM || type == DestType.EMAIL) settings.setSecret(destId, token.trim())
         existing = entity
         target = t
         return entity
@@ -144,6 +172,7 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
     val titleRes = when (type) {
         DestType.SMS -> R.string.dest_type_sms
         DestType.WEBHOOK -> R.string.dest_type_webhook
+        DestType.EMAIL -> R.string.dest_type_email
         else -> R.string.dest_type_telegram
     }
 
@@ -203,6 +232,55 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
                         )
                         Hint(stringResource(R.string.settings_sms_cost))
                     }
+                    DestType.EMAIL -> {
+                        OutlinedTextField(
+                            value = target,
+                            onValueChange = { target = it.trim(); testResult = null },
+                            label = { Text(stringResource(R.string.dest_email_to)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = smtpUser,
+                            onValueChange = { smtpUser = it.trim(); testResult = null },
+                            label = { Text(stringResource(R.string.dest_email_from)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = token,
+                            onValueChange = { token = it.replace(" ", ""); testResult = null },
+                            label = { Text(stringResource(R.string.dest_email_password)) },
+                            singleLine = true,
+                            visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                TextButton(onClick = { showToken = !showToken }) {
+                                    Text(stringResource(if (showToken) R.string.hide else R.string.show))
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Hint(stringResource(R.string.dest_email_help))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = smtpHost,
+                                onValueChange = { smtpHost = it.trim(); testResult = null },
+                                label = { Text(stringResource(R.string.dest_smtp_host)) },
+                                singleLine = true,
+                                modifier = Modifier.weight(2f),
+                            )
+                            OutlinedTextField(
+                                value = smtpPort,
+                                onValueChange = { v -> smtpPort = v.filter { it.isDigit() }.take(5); testResult = null },
+                                label = { Text(stringResource(R.string.dest_smtp_port)) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                     else -> {
                         OutlinedTextField(
                             value = target,
@@ -215,6 +293,19 @@ fun DestinationEditorScreen(nav: Nav, id: String?, newType: String?) {
                         )
                         Hint(stringResource(R.string.dest_webhook_help))
                     }
+                }
+            }
+
+            if (type != DestType.WEBHOOK) {
+                SectionCard(title = stringResource(R.string.template_title)) {
+                    OutlinedTextField(
+                        value = template,
+                        onValueChange = { template = it.take(1000) },
+                        placeholder = { Text(stringResource(R.string.template_placeholder)) },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Hint(stringResource(R.string.template_help))
                 }
             }
 

@@ -10,6 +10,7 @@ import androidx.work.WorkerParameters
 import com.flowsync.app.R
 import com.flowsync.app.data.AppDatabase
 import com.flowsync.app.data.JobStatus
+import com.flowsync.app.data.Trigger
 
 class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
@@ -32,7 +33,10 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         }
 
         val attempt = job.attempts + 1
-        val message = OutgoingMessage(job.id, job.sender, body, job.eventTime, job.slot, job.subId, job.ruleName)
+        val message = OutgoingMessage(
+            job.id, job.sender, body, job.eventTime, job.slot, job.subId, job.ruleName,
+            source = job.source ?: Trigger.SMS,
+        )
 
         return when (val result = ActionRunner.run(applicationContext, dest, message)) {
             SendResult.Ok -> {

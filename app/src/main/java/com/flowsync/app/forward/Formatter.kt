@@ -1,5 +1,6 @@
 package com.flowsync.app.forward
 
+import com.flowsync.app.data.Trigger
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -14,6 +15,8 @@ data class OutgoingMessage(
     val slot: Int,
     val subId: Int,
     val ruleName: String,
+    /** Trigger.SMS or Trigger.NOTIFICATION; for notifications [sender] is the app name. */
+    val source: String = Trigger.SMS,
 )
 
 object Formatter {
@@ -28,16 +31,43 @@ object Formatter {
 
     private fun simLabel(m: OutgoingMessage): String? = if (m.slot >= 0) "SIM ${m.slot + 1}" else null
 
-    fun telegram(m: OutgoingMessage): String {
+    private fun isNotification(m: OutgoingMessage) = m.source == Trigger.NOTIFICATION
+
+    /** Plain substitution of known variables only; nothing in the template is executed. */
+    fun applyTemplate(template: String, m: OutgoingMessage): String =
+        template
+            .replace("{sender}", m.sender)
+            .replace("{app}", m.sender)
+            .replace("{message}", m.body)
+            .replace("{time}", localTime(m.time))
+            .replace("{sim}", simLabel(m).orEmpty())
+            .replace("{rule}", m.ruleName)
+
+    fun telegram(m: OutgoingMessage, template: String = ""): String {
+        if (template.isNotBlank()) return applyTemplate(template, m)
+        val icon = if (isNotification(m)) "🔔" else "📩"
         val sim = simLabel(m)?.let { " · $it" }.orEmpty()
-        return "📩 ${m.sender}\n\n${m.body}\n\n🕒 ${localTime(m.time)}$sim"
+        return "$icon ${m.sender}\n\n${m.body}\n\n🕒 ${localTime(m.time)}$sim"
     }
 
-    fun sms(m: OutgoingMessage): String = "FlowSync | From: ${m.sender}\n${m.body}"
+    fun sms(m: OutgoingMessage, template: String = ""): String {
+        if (template.isNotBlank()) return applyTemplate(template, m)
+        val label = if (isNotification(m)) "App" else "From"
+        return "FlowSync | $label: ${m.sender}\n${m.body}"
+    }
+
+    fun emailSubject(m: OutgoingMessage): String = "FlowSync: ${m.sender}"
+
+    fun email(m: OutgoingMessage, template: String = ""): String {
+        if (template.isNotBlank()) return applyTemplate(template, m)
+        val label = if (isNotification(m)) "App" else "From"
+        val sim = simLabel(m)?.let { "\nSIM: $it" }.orEmpty()
+        return "$label: ${m.sender}\nTime: ${localTime(m.time)}$sim\nRule: ${m.ruleName}\n\n${m.body}\n\n— Sent by FlowSync"
+    }
 
     fun webhook(m: OutgoingMessage): String = JSONObject().apply {
         put("schema_version", "1.0")
-        put("event_type", "sms.received")
+        put("event_type", if (isNotification(m)) "notification.posted" else "sms.received")
         put("event_id", m.id)
         put("event_time", isoTime(m.time))
         put("sender", m.sender)

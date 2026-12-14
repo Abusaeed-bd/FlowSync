@@ -3,6 +3,7 @@
 package com.flowsync.app.ui
 
 import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +52,9 @@ import com.flowsync.app.data.Logic
 import com.flowsync.app.data.Op
 import com.flowsync.app.data.RuleActionEntity
 import com.flowsync.app.data.RuleEntity
+import com.flowsync.app.data.RuleOptions
+import com.flowsync.app.data.Trigger
+import com.flowsync.app.notify.NotifListener
 import com.flowsync.app.engine.RuleEvaluator
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -80,6 +85,15 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
     var error by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
 
+    var trigger by remember { mutableStateOf(Trigger.SMS) }
+    var sim by remember { mutableIntStateOf(-1) }
+    val apps = remember { mutableStateListOf<String>() }
+    var scheduleOn by remember { mutableStateOf(false) }
+    val days = remember { mutableStateListOf(1, 2, 3, 4, 5, 6, 7) }
+    var startMin by remember { mutableIntStateOf(9 * 60) }
+    var endMin by remember { mutableIntStateOf(18 * 60) }
+    var showAppPicker by remember { mutableStateOf(false) }
+
     var sampleSender by remember { mutableStateOf("") }
     var sampleBody by remember { mutableStateOf("") }
     var sampleResult by remember { mutableStateOf<Boolean?>(null) }
@@ -98,6 +112,14 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
             enabled = rule.enabled
             priority = rule.priority.toString()
             logic = rule.logic
+            val o = RuleOptions.parse(rule.options)
+            trigger = o.trigger
+            sim = o.sim
+            apps.clear(); apps.addAll(o.apps)
+            scheduleOn = o.scheduleOn
+            days.clear(); days.addAll(o.days.sorted())
+            startMin = o.start
+            endMin = o.end
             conditions.clear()
             conditions.addAll(db.ruleDao().conditions(id).map { CondDraft(it.id, it.field, it.operator, it.value, it.caseSensitive) })
             selected.clear()
@@ -111,6 +133,18 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
     val msgRegex = stringResource(R.string.rule_err_regex)
     val msgDest = stringResource(R.string.rule_need_destination)
     val msgSaved = stringResource(R.string.saved)
+    val msgApps = stringResource(R.string.rule_err_apps)
+    val msgDays = stringResource(R.string.rule_err_days)
+
+    fun buildOptions() = RuleOptions(
+        trigger = trigger,
+        sim = if (trigger == Trigger.SMS) sim else -1,
+        apps = if (trigger == Trigger.NOTIFICATION) apps.toList() else emptyList(),
+        scheduleOn = scheduleOn,
+        days = days.toSet(),
+        start = startMin,
+        end = endMin,
+    ).toJson()
 
     fun validate(): String? {
         val n = name.trim()
@@ -119,6 +153,8 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
             if (c.value.isBlank()) return msgValue
             if (c.op == Op.REGEX && !RuleEvaluator.isValidRegex(c.value)) return msgRegex
         }
+        if (trigger == Trigger.NOTIFICATION && apps.isEmpty()) return msgApps
+        if (scheduleOn && days.isEmpty()) return msgDays
         val validDest = selected.filter { s -> destinations.any { it.id == s } }
         if (enabled && validDest.isEmpty()) return msgDest
         return null
@@ -151,6 +187,7 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
             logic = logic,
             createdAt = existing?.createdAt ?: now,
             updatedAt = now,
+            options = buildOptions(),
         )
         scope.launch {
             db.ruleDao().save(rule, buildConditions(ruleId), buildActions(ruleId))
@@ -172,6 +209,7 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
         val copy = RuleEntity(
             id = newId, name = (name.trim() + copySuffix).take(60), enabled = false,
             priority = priority.toIntOrNull()?.coerceIn(1, 999) ?: 100, logic = logic, createdAt = now, updatedAt = now,
+            options = buildOptions(),
         )
         scope.launch {
             db.ruleDao().save(copy, buildConditions(newId), buildActions(newId))
@@ -199,7 +237,44 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
             }
 
             SectionCard(title = stringResource(R.string.rule_when)) {
-                Hint(stringResource(R.string.rule_trigger_sms))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = trigger == Trigger.SMS,
+                        onClick = { trigger = Trigger.SMS },
+                        label = { Text(stringResource(R.string.trigger_sms)) },
+                    )
+                    FilterChip(
+                        selected = trigger == Trigger.NOTIFICATION,
+                        onClick = { trigger = Trigger.NOTIFICATION },
+                        label = { Text(stringResource(R.string.trigger_notification)) },
+                    )
+                }
+                if (trigger == Trigger.SMS) {
+                    Hint(stringResource(R.string.rule_sim))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(-1 to R.string.sim_any, 0 to R.string.sim_1, 1 to R.string.sim_2).forEach { (value, label) ->
+                            FilterChip(selected = sim == value, onClick = { sim = value }, label = { Text(stringResource(label)) })
+                        }
+                    }
+                    if (sim >= 0) Hint(stringResource(R.string.rule_sim_hint))
+                } else {
+                    val listenerOn = remember(showAppPicker) { NotifListener.isEnabled(context) }
+                    if (!listenerOn) {
+                        Hint(stringResource(R.string.notif_access_off), color = MaterialTheme.colorScheme.error)
+                        OutlinedButton(onClick = { NotifListener.openSettings(context) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.notif_access_btn))
+                        }
+                    }
+                    Hint(
+                        if (apps.isEmpty()) stringResource(R.string.rule_apps_none)
+                        else apps.joinToString(", ") { NotifListener.appLabel(context, it) },
+                    )
+                    OutlinedButton(onClick = { showAppPicker = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.rule_apps_choose))
+                    }
+                    Hint(stringResource(R.string.rule_notif_fields))
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = logic == Logic.AND,
@@ -250,6 +325,31 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
                 }
                 TextButton(onClick = { nav.push("destinations") }) {
                     Text(stringResource(R.string.dest_manage))
+                }
+            }
+
+            SectionCard(title = stringResource(R.string.schedule_title)) {
+                SwitchRow(stringResource(R.string.schedule_on), scheduleOn, stringResource(R.string.schedule_hint)) { scheduleOn = it }
+                if (scheduleOn) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Week shown Saturday first.
+                        listOf(7, 1, 2, 3, 4, 5, 6).forEach { d ->
+                            FilterChip(
+                                selected = d in days,
+                                onClick = { if (d in days) days.remove(d) else days.add(d) },
+                                label = { Text(dayLabel(d)) },
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = { pickTime(context, startMin) { startMin = it } }, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.schedule_from) + " " + formatMinutes(startMin))
+                        }
+                        OutlinedButton(onClick = { pickTime(context, endMin) { endMin = it } }, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.schedule_to) + " " + formatMinutes(endMin))
+                        }
+                    }
+                    if (endMin < startMin) Hint(stringResource(R.string.schedule_overnight))
                 }
             }
 
@@ -307,6 +407,17 @@ fun RuleEditorScreen(nav: Nav, id: String?) {
                 }
             }
         }
+    }
+
+    if (showAppPicker) {
+        AppPickerDialog(
+            selected = apps.toList(),
+            onDismiss = { showAppPicker = false },
+            onDone = { chosen ->
+                apps.clear(); apps.addAll(chosen)
+                showAppPicker = false
+            },
+        )
     }
 
     if (confirmDelete) {

@@ -14,7 +14,9 @@ import com.flowsync.app.data.DestType
 import com.flowsync.app.data.EventEntity
 import com.flowsync.app.data.JobEntity
 import com.flowsync.app.data.JobStatus
+import com.flowsync.app.data.RuleOptions
 import com.flowsync.app.data.SettingsStore
+import com.flowsync.app.data.Trigger
 import com.flowsync.app.engine.LegacyMigration
 import com.flowsync.app.engine.RuleEvaluator
 import java.security.MessageDigest
@@ -27,6 +29,9 @@ data class IncomingSms(
     val time: Long,
     val subId: Int,
     val slot: Int,
+    /** Trigger.SMS, or Trigger.NOTIFICATION with [sender] = app name. */
+    val source: String = Trigger.SMS,
+    val packageName: String? = null,
 )
 
 /** Event pipeline: dedupe → match rules → create durable jobs → schedule delivery. */
@@ -46,22 +51,34 @@ object Forwarder {
         db.jobDao().deleteOlderThan(now - JOB_RETENTION_MS)
         db.eventDao().deleteOlderThan(now - EVENT_RETENTION_MS)
 
+        val isSms = sms.source == Trigger.SMS
         val preview = if (settings.showPreview) sms.body.take(PREVIEW_LEN) else null
 
         if (!settings.enabled) {
-            db.jobDao().insertAll(listOf(skipped(sms, preview, now, "Forwarding is paused")))
+            if (isSms) db.jobDao().insertAll(listOf(skipped(sms, preview, now, "Forwarding is paused")))
             return 0
         }
 
+        // Rules for this kind of event, SIM and time of day.
+        val candidates = db.ruleDao().enabledRules().filter { rule ->
+            val o = RuleOptions.parse(rule.options)
+            o.trigger == sms.source &&
+                (isSms || sms.packageName in o.apps) &&
+                (!isSms || o.sim < 0 || o.sim == sms.slot) &&
+                o.inSchedule(now)
+        }
+        // Notifications that no rule asks for are ignored without a trace.
+        if (!isSms && candidates.isEmpty()) return 0
+
         // Some phones deliver the same SMS twice; handle it only once.
-        val fingerprint = sha256("${sms.sender}|${sms.body}|${sms.subId}")
+        val fingerprint = sha256("${sms.source}|${sms.packageName}|${sms.sender}|${sms.body}|${sms.subId}")
         if (db.eventDao().countRecent(fingerprint, now - DEDUPE_WINDOW_MS) > 0) return 0
         val eventId = UUID.randomUUID().toString()
         db.eventDao().insert(EventEntity(eventId, fingerprint, now))
 
         val jobs = mutableListOf<JobEntity>()
         val usedDestinations = mutableSetOf<String>()
-        for (rule in db.ruleDao().enabledRules()) {
+        for (rule in candidates) {
             val conditions = db.ruleDao().conditions(rule.id)
             if (!RuleEvaluator.matches(rule.logic, conditions, sms.sender, sms.body)) continue
             for (action in db.ruleDao().actions(rule.id)) {
@@ -90,12 +107,13 @@ object Forwarder {
                     lastError = null,
                     createdAt = now,
                     updatedAt = now,
+                    source = sms.source,
                 )
             }
         }
 
         if (jobs.isEmpty()) {
-            db.jobDao().insertAll(listOf(skipped(sms, preview, now, "No rule matched")))
+            if (isSms) db.jobDao().insertAll(listOf(skipped(sms, preview, now, "No rule matched")))
             return 0
         }
         db.jobDao().insertAll(jobs)
@@ -145,6 +163,7 @@ object Forwarder {
         lastError = reason,
         createdAt = now,
         updatedAt = now,
+        source = sms.source,
     )
 
     private fun sha256(text: String): String =

@@ -198,6 +198,7 @@ fun destTypeLabel(type: String): String = stringResource(
         DestType.TELEGRAM -> R.string.dest_type_telegram
         DestType.SMS -> R.string.dest_type_sms
         DestType.WEBHOOK -> R.string.dest_type_webhook
+        DestType.EMAIL -> R.string.dest_type_email
         else -> R.string.dest_type_none
     }
 )
