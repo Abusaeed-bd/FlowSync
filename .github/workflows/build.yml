@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -35,7 +38,25 @@ jobs:
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
+      - name: Name the APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/*.apk "out/FlowSync-build-${{ github.run_number }}.apk"
+
       - uses: actions/upload-artifact@v4
         with:
           name: FlowSync-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: out/*.apk
+
+      - name: Publish release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: FlowSync build ${{ github.run_number }}
+          body: |
+            Automatic build from the latest commit on main.
+
+            ${{ github.event.head_commit.message }}
+          files: out/*.apk
+          make_latest: true
