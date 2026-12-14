@@ -9,60 +9,64 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.flowsync.app.R
 import com.flowsync.app.data.AppDatabase
-import com.flowsync.app.data.LogStatus
-import com.flowsync.app.data.SettingsStore
+import com.flowsync.app.data.JobStatus
 
 class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        val logId = inputData.getLong(K_LOG, -1)
-        val channel = inputData.getString(K_CHANNEL) ?: return Result.failure()
-        val target = inputData.getString(K_TARGET) ?: return Result.failure()
-        val text = inputData.getString(K_TEXT) ?: return Result.failure()
-        val subId = inputData.getInt(K_SUB, -1)
+        val jobId = inputData.getString(K_JOB) ?: return Result.failure()
+        val db = AppDatabase.get(applicationContext)
+        val jobs = db.jobDao()
+        val job = jobs.get(jobId) ?: return Result.failure()
+        if (job.status == JobStatus.SENT) return Result.success()
 
-        val dao = AppDatabase.get(applicationContext).logDao()
-        val attempt = runAttemptCount + 1
-
-        val result = when (channel) {
-            Forwarder.CH_TELEGRAM ->
-                TelegramSender.send(SettingsStore.get(applicationContext).telegramToken, target, text)
-            Forwarder.CH_SMS ->
-                SmsSender.send(applicationContext, target, text, subId)
-            else -> SendResult.Fail("Unknown channel $channel")
+        val dest = job.destinationId?.let { db.destinationDao().get(it) }
+        if (dest == null) {
+            jobs.update(jobId, JobStatus.FAILED, job.attempts, "Destination was deleted", now())
+            return Result.failure()
+        }
+        val body = job.payload
+        if (body == null) {
+            jobs.update(jobId, JobStatus.FAILED, job.attempts, "Message is no longer stored", now())
+            return Result.failure()
         }
 
-        return when (result) {
+        val attempt = job.attempts + 1
+        val message = OutgoingMessage(job.id, job.sender, body, job.eventTime, job.slot, job.subId, job.ruleName)
+
+        return when (val result = ActionRunner.run(applicationContext, dest, message)) {
             SendResult.Ok -> {
-                dao.update(logId, LogStatus.SENT, null, attempt)
+                jobs.markSent(jobId, attempt, now())
                 Result.success()
             }
             is SendResult.Retry -> {
                 if (attempt >= MAX_ATTEMPTS) {
-                    dao.update(logId, LogStatus.FAILED, result.reason, attempt)
+                    jobs.update(jobId, JobStatus.FAILED, attempt, result.reason, now())
                     Result.failure()
                 } else {
-                    dao.update(logId, LogStatus.RETRYING, result.reason, attempt)
+                    jobs.update(jobId, JobStatus.RETRYING, attempt, result.reason, now())
                     Result.retry()
                 }
             }
             is SendResult.Fail -> {
-                dao.update(logId, LogStatus.FAILED, result.reason, attempt)
+                jobs.update(jobId, JobStatus.FAILED, attempt, result.reason, now())
+                Result.failure()
+            }
+            is SendResult.Migrated -> {
+                jobs.update(jobId, JobStatus.FAILED, attempt, "Telegram group ID changed", now())
                 Result.failure()
             }
         }
     }
+
+    private fun now() = System.currentTimeMillis()
 
     /** Only used on Android 11 and older, where fast (expedited) work shows a short notification. */
     override suspend fun getForegroundInfo(): ForegroundInfo {
         val ctx = applicationContext
         val manager = ctx.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                ctx.getString(R.string.notif_channel),
-                NotificationManager.IMPORTANCE_LOW,
-            )
+            NotificationChannel(CHANNEL_ID, ctx.getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW)
         )
         val notification = NotificationCompat.Builder(ctx, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_flow)
@@ -75,13 +79,8 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     }
 
     companion object {
-        const val K_LOG = "log_id"
-        const val K_CHANNEL = "channel"
-        const val K_TARGET = "target"
-        const val K_TEXT = "text"
-        const val K_SUB = "sub_id"
-
-        private const val MAX_ATTEMPTS = 8
+        const val K_JOB = "job_id"
+        private const val MAX_ATTEMPTS = 5
         private const val CHANNEL_ID = "forwarding"
         private const val NOTIFICATION_ID = 1001
     }

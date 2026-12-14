@@ -1,6 +1,5 @@
 package com.flowsync.app.ui
 
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -19,37 +18,41 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.flowsync.app.R
+import com.flowsync.app.data.AppDatabase
+import com.flowsync.app.data.JobStatus
 import com.flowsync.app.data.SettingsStore
-import com.flowsync.app.forward.Forwarder
-import com.flowsync.app.forward.IncomingSms
 import com.flowsync.app.util.Permissions
-import kotlinx.coroutines.launch
+import java.util.Calendar
+
+private fun startOfToday(): Long = Calendar.getInstance().apply {
+    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+}.timeInMillis
 
 @Composable
-fun HomeScreen() {
+fun HomeScreen(nav: Nav, openTab: (Int) -> Unit) {
     val context = LocalContext.current
     val settings = remember { SettingsStore.get(context) }
-    val scope = rememberCoroutineScope()
+    val db = remember { AppDatabase.get(context) }
 
     var enabled by remember { mutableStateOf(settings.enabled) }
     var refresh by remember { mutableIntStateOf(0) }
 
-    // Re-check permissions and battery state whenever the user comes back to the app.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -58,18 +61,19 @@ fun HomeScreen() {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        refresh++
-    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh++ }
     val perms = remember(refresh) { Permissions.status(context) }
     val batteryOk = remember(refresh) { Permissions.isIgnoringBattery(context) }
 
+    val since = remember(refresh) { startOfToday() }
+    val activeRules by remember { db.ruleDao().observeActiveCount() }.collectAsState(initial = 0)
+    val sentToday by remember(since) { db.jobDao().observeCount(JobStatus.SENT, since) }.collectAsState(initial = 0)
+    val failedToday by remember(since) { db.jobDao().observeCount(JobStatus.FAILED, since) }.collectAsState(initial = 0)
+    val destinations by remember { db.destinationDao().observeAll() }.collectAsState(initial = null)
+
     Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         BrandHeader()
 
@@ -90,65 +94,65 @@ fun HomeScreen() {
             }
         }
 
-        SectionCard(title = stringResource(R.string.perm_title)) {
-            perms.forEach { p ->
-                Row(Modifier.fillMaxWidth()) {
-                    Text(stringResource(p.label), modifier = Modifier.weight(1f))
-                    Text(
-                        stringResource(if (p.granted) R.string.perm_granted else R.string.perm_missing),
-                        color = if (p.granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatCard(stringResource(R.string.stat_active_rules), activeRules.toString(), Modifier.weight(1f)) { openTab(1) }
+            StatCard(stringResource(R.string.stat_sent_today), sentToday.toString(), Modifier.weight(1f)) { openTab(2) }
+            StatCard(stringResource(R.string.stat_failed_today), failedToday.toString(), Modifier.weight(1f)) { openTab(2) }
+        }
+
+        if (perms.any { !it.granted }) {
+            SectionCard(title = stringResource(R.string.perm_title)) {
+                Hint(stringResource(R.string.perm_missing_hint))
+                perms.forEach { p ->
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(stringResource(p.label), modifier = Modifier.weight(1f))
+                        Text(
+                            stringResource(if (p.granted) R.string.perm_granted else R.string.perm_missing),
+                            color = if (p.granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
-            }
-            if (perms.any { !it.granted }) {
                 Button(onClick = { launcher.launch(Permissions.required()) }, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.perm_grant_btn))
                 }
             }
         }
 
-        SectionCard(title = stringResource(R.string.battery_title)) {
-            Text(
-                stringResource(if (batteryOk) R.string.battery_ok else R.string.battery_warn),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Text(
-                stringResource(R.string.battery_oem),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedButton(onClick = { Permissions.openBatterySettings(context) }, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.battery_btn))
+        if (!batteryOk) {
+            SectionCard(title = stringResource(R.string.battery_title)) {
+                Text(stringResource(R.string.battery_warn), style = MaterialTheme.typography.bodyMedium)
+                Hint(stringResource(R.string.battery_oem))
+                OutlinedButton(onClick = { Permissions.openBatterySettings(context) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.battery_btn))
+                }
             }
         }
 
-        SectionCard(title = stringResource(R.string.test_title)) {
-            Text(
-                stringResource(R.string.test_desc),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            FilledTonalButton(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    scope.launch {
-                        val count = Forwarder.dispatch(
-                            context.applicationContext,
-                            IncomingSms(
-                                sender = context.getString(R.string.test_sender),
-                                body = context.getString(R.string.test_body),
-                                time = System.currentTimeMillis(),
-                                subId = -1,
-                                slot = -1,
-                            ),
-                        )
-                        val msg = if (count > 0) context.getString(R.string.test_queued, count)
-                        else context.getString(R.string.test_none)
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    }
-                },
-            ) { Text(stringResource(R.string.test_btn)) }
+        if (destinations?.isEmpty() == true) {
+            SectionCard(title = stringResource(R.string.home_start_title)) {
+                Hint(stringResource(R.string.home_start_desc))
+                Button(onClick = { nav.push("destinations") }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.dest_add))
+                }
+            }
         }
+
+        SectionCard(title = stringResource(R.string.home_quick_title)) {
+            FilledTonalButton(onClick = { nav.push("rule/new") }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.rule_create))
+            }
+            OutlinedButton(onClick = { nav.push("destinations") }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.dest_manage))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatCard(label: String, value: String, modifier: Modifier, onClick: () -> Unit) {
+    SectionCard(modifier = modifier, onClick = onClick) {
+        Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
     }
 }

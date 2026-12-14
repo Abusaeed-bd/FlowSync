@@ -7,44 +7,50 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
 /**
- * All settings live on the device only, encrypted with a key from the Android Keystore.
- * The Telegram bot token never leaves the phone except in the request to Telegram itself.
+ * App settings and destination secrets, encrypted with a key from the Android Keystore.
+ * Bot tokens never leave the phone except in the request to Telegram itself.
  */
 class SettingsStore private constructor(private val prefs: SharedPreferences) {
 
+    /** Global pause / resume. */
     var enabled: Boolean
         get() = prefs.getBoolean(K_ENABLED, true)
         set(v) = prefs.edit { putBoolean(K_ENABLED, v) }
 
-    var telegramEnabled: Boolean
-        get() = prefs.getBoolean(K_TG_ENABLED, true)
-        set(v) = prefs.edit { putBoolean(K_TG_ENABLED, v) }
+    /** Keep a short preview of each message in Activity. Off by default. */
+    var showPreview: Boolean
+        get() = prefs.getBoolean(K_PREVIEW, false)
+        set(v) = prefs.edit { putBoolean(K_PREVIEW, v) }
 
-    var telegramToken: String
-        get() = prefs.getString(K_TG_TOKEN, "").orEmpty()
-        set(v) = prefs.edit { putString(K_TG_TOKEN, v) }
+    var migratedV2: Boolean
+        get() = prefs.getBoolean(K_MIGRATED_V2, false)
+        set(v) = prefs.edit { putBoolean(K_MIGRATED_V2, v) }
 
-    var telegramChatId: String
-        get() = prefs.getString(K_TG_CHAT, "").orEmpty()
-        set(v) = prefs.edit { putString(K_TG_CHAT, v) }
+    fun secret(destinationId: String): String = prefs.getString(K_SECRET + destinationId, "").orEmpty()
 
-    var smsEnabled: Boolean
-        get() = prefs.getBoolean(K_SMS_ENABLED, false)
-        set(v) = prefs.edit { putBoolean(K_SMS_ENABLED, v) }
+    fun setSecret(destinationId: String, value: String) = prefs.edit { putString(K_SECRET + destinationId, value) }
 
-    var phoneNumbers: List<String>
-        get() = prefs.getString(K_NUMBERS, "").orEmpty()
+    fun removeSecret(destinationId: String) = prefs.edit { remove(K_SECRET + destinationId) }
+
+    // ---- Settings from version 0.1, read once by LegacyMigration ----
+    val legacyTelegramEnabled: Boolean get() = prefs.getBoolean("tg_enabled", true)
+    val legacyTelegramToken: String get() = prefs.getString("tg_token", "").orEmpty()
+    val legacyTelegramChatId: String get() = prefs.getString("tg_chat", "").orEmpty()
+    val legacySmsEnabled: Boolean get() = prefs.getBoolean("sms_enabled", false)
+    val legacyPhoneNumbers: List<String>
+        get() = prefs.getString("numbers", "").orEmpty()
             .split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-        set(v) = prefs.edit { putString(K_NUMBERS, v.joinToString("\n")) }
+
+    fun clearLegacy() = prefs.edit {
+        remove("tg_enabled"); remove("tg_token"); remove("tg_chat"); remove("sms_enabled"); remove("numbers")
+    }
 
     companion object {
         private const val FILE = "flowsync_secure_settings"
         private const val K_ENABLED = "enabled"
-        private const val K_TG_ENABLED = "tg_enabled"
-        private const val K_TG_TOKEN = "tg_token"
-        private const val K_TG_CHAT = "tg_chat"
-        private const val K_SMS_ENABLED = "sms_enabled"
-        private const val K_NUMBERS = "numbers"
+        private const val K_PREVIEW = "show_preview"
+        private const val K_MIGRATED_V2 = "migrated_v2"
+        private const val K_SECRET = "secret_"
 
         @Volatile
         private var instance: SettingsStore? = null
@@ -70,7 +76,6 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
             return try {
                 build()
             } catch (e: Exception) {
-                // Keystore key lost (e.g. after a restore) — start with fresh settings.
                 ctx.deleteSharedPreferences(FILE)
                 build()
             }

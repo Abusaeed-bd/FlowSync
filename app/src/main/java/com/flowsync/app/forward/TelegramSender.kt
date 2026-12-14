@@ -14,7 +14,7 @@ object TelegramSender {
 
     suspend fun send(token: String, chatId: String, text: String): SendResult = withContext(Dispatchers.IO) {
         if (token.isBlank() || chatId.isBlank()) {
-            return@withContext SendResult.Fail("Telegram is not set up")
+            return@withContext SendResult.Fail("Telegram bot token or chat ID is missing")
         }
         var conn: HttpURLConnection? = null
         try {
@@ -33,11 +33,16 @@ object TelegramSender {
             val code = conn.responseCode
             val response = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val json = try { JSONObject(response) } catch (e: Exception) { null }
+
+            // A group that became a supergroup gets a new chat ID; Telegram tells us which.
+            val migrateTo = json?.optJSONObject("parameters")?.optLong("migrate_to_chat_id", 0L) ?: 0L
 
             when {
                 code in 200..299 -> SendResult.Ok
-                code == 429 || code >= 500 -> SendResult.Retry("Telegram busy (HTTP $code)")
-                else -> SendResult.Fail("Telegram: ${describe(response, code)}")
+                migrateTo != 0L -> SendResult.Migrated(migrateTo.toString())
+                code == 429 || code >= 500 -> SendResult.Retry("Telegram is busy (HTTP $code)")
+                else -> SendResult.Fail("Telegram: " + (json?.optString("description")?.ifBlank { null } ?: "HTTP $code"))
             }
         } catch (e: IOException) {
             SendResult.Retry(clean(e.message ?: "Network error", token))
@@ -47,13 +52,6 @@ object TelegramSender {
             conn?.disconnect()
         }
     }
-
-    private fun describe(body: String, code: Int): String =
-        try {
-            JSONObject(body).optString("description").ifBlank { "HTTP $code" }
-        } catch (e: Exception) {
-            "HTTP $code"
-        }
 
     /** Make sure the bot token never ends up in the log. */
     private fun clean(message: String, token: String): String =

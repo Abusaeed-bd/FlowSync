@@ -4,55 +4,279 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
-object LogStatus {
-    const val PENDING = "PENDING"
+object Field {
+    const val SENDER = "SENDER"
+    const val BODY = "BODY"
+}
+
+object Op {
+    const val EQUALS = "EQUALS"
+    const val CONTAINS = "CONTAINS"
+    const val NOT_CONTAINS = "NOT_CONTAINS"
+    const val STARTS_WITH = "STARTS_WITH"
+    const val ENDS_WITH = "ENDS_WITH"
+    const val REGEX = "REGEX"
+    val ALL = listOf(CONTAINS, NOT_CONTAINS, EQUALS, STARTS_WITH, ENDS_WITH, REGEX)
+}
+
+object Logic {
+    const val AND = "AND"
+    const val OR = "OR"
+}
+
+object DestType {
+    const val TELEGRAM = "TELEGRAM"
+    const val SMS = "SMS"
+    const val WEBHOOK = "WEBHOOK"
+}
+
+object JobStatus {
+    const val QUEUED = "QUEUED"
     const val RETRYING = "RETRYING"
     const val SENT = "SENT"
     const val FAILED = "FAILED"
     const val SKIPPED = "SKIPPED"
 }
 
-@Entity(tableName = "logs")
-data class LogEntry(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val time: Long,
-    val sender: String,
-    val body: String,
-    val channel: String,
+@Entity(tableName = "rules")
+data class RuleEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val enabled: Boolean,
+    val priority: Int,
+    val logic: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Entity(tableName = "rule_conditions", indices = [Index("ruleId")])
+data class ConditionEntity(
+    @PrimaryKey val id: String,
+    val ruleId: String,
+    val field: String,
+    val operator: String,
+    val value: String,
+    val caseSensitive: Boolean,
+    val position: Int,
+)
+
+/** target = Telegram chat ID, phone number, or webhook URL. Secrets (bot token) live in SettingsStore. */
+@Entity(tableName = "destinations")
+data class DestinationEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val type: String,
+    val enabled: Boolean,
     val target: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val verifiedAt: Long?,
+)
+
+@Entity(tableName = "rule_actions", indices = [Index("ruleId"), Index("destinationId")])
+data class RuleActionEntity(
+    @PrimaryKey val id: String,
+    val ruleId: String,
+    val destinationId: String,
+    val position: Int,
+)
+
+/** Short-lived event metadata, used only to drop duplicate deliveries of the same SMS. */
+@Entity(tableName = "events", indices = [Index("fingerprint")])
+data class EventEntity(
+    @PrimaryKey val id: String,
+    val fingerprint: String,
+    val receivedAt: Long,
+)
+
+/**
+ * One delivery of one message to one destination. Names are copied so history stays readable
+ * after a rule or destination is deleted. [payload] holds the message only until it is delivered.
+ */
+@Entity(tableName = "jobs", indices = [Index("status"), Index("createdAt")])
+data class JobEntity(
+    @PrimaryKey val id: String,
+    val eventId: String,
+    val ruleId: String?,
+    val ruleName: String,
+    val destinationId: String?,
+    val destinationName: String,
+    val destinationType: String,
+    val sender: String,
+    val preview: String?,
+    val payload: String?,
+    val eventTime: Long,
+    val subId: Int,
+    val slot: Int,
     val status: String,
-    val error: String? = null,
-    val attempts: Int = 0,
+    val attempts: Int,
+    val lastError: String?,
+    val createdAt: Long,
+    val updatedAt: Long,
 )
 
 @Dao
-interface LogDao {
+abstract class RuleDao {
+    @Query("SELECT * FROM rules ORDER BY priority ASC, createdAt ASC")
+    abstract fun observeAll(): Flow<List<RuleEntity>>
+
+    @Query("SELECT * FROM rule_conditions ORDER BY position ASC")
+    abstract fun observeAllConditions(): Flow<List<ConditionEntity>>
+
+    @Query("SELECT * FROM rule_actions ORDER BY position ASC")
+    abstract fun observeAllActions(): Flow<List<RuleActionEntity>>
+
+    @Query("SELECT COUNT(*) FROM rules WHERE enabled = 1")
+    abstract fun observeActiveCount(): Flow<Int>
+
+    @Query("SELECT * FROM rules WHERE enabled = 1 ORDER BY priority ASC, createdAt ASC")
+    abstract suspend fun enabledRules(): List<RuleEntity>
+
+    @Query("SELECT * FROM rules WHERE id = :id")
+    abstract suspend fun get(id: String): RuleEntity?
+
+    @Query("SELECT * FROM rule_conditions WHERE ruleId = :ruleId ORDER BY position ASC")
+    abstract suspend fun conditions(ruleId: String): List<ConditionEntity>
+
+    @Query("SELECT * FROM rule_actions WHERE ruleId = :ruleId ORDER BY position ASC")
+    abstract suspend fun actions(ruleId: String): List<RuleActionEntity>
+
+    @Query("UPDATE rules SET enabled = :enabled, updatedAt = :now WHERE id = :id")
+    abstract suspend fun setEnabled(id: String, enabled: Boolean, now: Long)
+
+    @Upsert
+    abstract suspend fun upsertRule(rule: RuleEntity)
+
     @Insert
-    suspend fun insert(entry: LogEntry): Long
+    abstract suspend fun insertConditions(items: List<ConditionEntity>)
 
-    @Query("UPDATE logs SET status = :status, error = :error, attempts = :attempts WHERE id = :id")
-    suspend fun update(id: Long, status: String, error: String?, attempts: Int)
+    @Insert
+    abstract suspend fun insertActions(items: List<RuleActionEntity>)
 
-    @Query("SELECT * FROM logs ORDER BY time DESC, id DESC LIMIT 500")
-    fun observe(): Flow<List<LogEntry>>
+    @Query("DELETE FROM rule_conditions WHERE ruleId = :ruleId")
+    abstract suspend fun deleteConditions(ruleId: String)
 
-    @Query("DELETE FROM logs")
-    suspend fun clear()
+    @Query("DELETE FROM rule_actions WHERE ruleId = :ruleId")
+    abstract suspend fun deleteActions(ruleId: String)
 
-    @Query("DELETE FROM logs WHERE time < :before")
+    @Query("DELETE FROM rules WHERE id = :id")
+    abstract suspend fun deleteRuleRow(id: String)
+
+    @Transaction
+    open suspend fun save(rule: RuleEntity, conditions: List<ConditionEntity>, actions: List<RuleActionEntity>) {
+        upsertRule(rule)
+        deleteConditions(rule.id)
+        deleteActions(rule.id)
+        insertConditions(conditions)
+        insertActions(actions)
+    }
+
+    @Transaction
+    open suspend fun delete(id: String) {
+        deleteConditions(id)
+        deleteActions(id)
+        deleteRuleRow(id)
+    }
+}
+
+@Dao
+abstract class DestinationDao {
+    @Query("SELECT * FROM destinations ORDER BY createdAt ASC")
+    abstract fun observeAll(): Flow<List<DestinationEntity>>
+
+    @Query("SELECT * FROM destinations WHERE id = :id")
+    abstract suspend fun get(id: String): DestinationEntity?
+
+    @Upsert
+    abstract suspend fun upsert(destination: DestinationEntity)
+
+    @Query("UPDATE destinations SET target = :target, updatedAt = :now WHERE id = :id")
+    abstract suspend fun updateTarget(id: String, target: String, now: Long)
+
+    @Query("UPDATE destinations SET verifiedAt = :now WHERE id = :id")
+    abstract suspend fun markVerified(id: String, now: Long)
+
+    @Query("SELECT COUNT(DISTINCT ruleId) FROM rule_actions WHERE destinationId = :id")
+    abstract suspend fun rulesUsing(id: String): Int
+
+    @Query("DELETE FROM rule_actions WHERE destinationId = :id")
+    abstract suspend fun deleteActionsFor(id: String)
+
+    @Query("DELETE FROM destinations WHERE id = :id")
+    abstract suspend fun deleteRow(id: String)
+
+    @Transaction
+    open suspend fun delete(id: String) {
+        deleteActionsFor(id)
+        deleteRow(id)
+    }
+}
+
+@Dao
+interface EventDao {
+    @Insert
+    suspend fun insert(event: EventEntity)
+
+    @Query("SELECT COUNT(*) FROM events WHERE fingerprint = :fingerprint AND receivedAt > :since")
+    suspend fun countRecent(fingerprint: String, since: Long): Int
+
+    @Query("DELETE FROM events WHERE receivedAt < :before")
     suspend fun deleteOlderThan(before: Long)
 }
 
-@Database(entities = [LogEntry::class], version = 1, exportSchema = false)
+@Dao
+interface JobDao {
+    @Insert
+    suspend fun insertAll(items: List<JobEntity>)
+
+    @Query("SELECT * FROM jobs WHERE id = :id")
+    suspend fun get(id: String): JobEntity?
+
+    @Query("SELECT * FROM jobs ORDER BY createdAt DESC LIMIT 500")
+    fun observe(): Flow<List<JobEntity>>
+
+    @Query("UPDATE jobs SET status = :status, attempts = :attempts, lastError = :error, updatedAt = :now WHERE id = :id")
+    suspend fun update(id: String, status: String, attempts: Int, error: String?, now: Long)
+
+    @Query("UPDATE jobs SET status = 'SENT', attempts = :attempts, lastError = NULL, payload = NULL, updatedAt = :now WHERE id = :id")
+    suspend fun markSent(id: String, attempts: Int, now: Long)
+
+    @Query("UPDATE jobs SET status = 'QUEUED', attempts = 0, lastError = NULL, updatedAt = :now WHERE id = :id")
+    suspend fun resetForRetry(id: String, now: Long)
+
+    @Query("SELECT COUNT(*) FROM jobs WHERE status = :status AND createdAt >= :since")
+    fun observeCount(status: String, since: Long): Flow<Int>
+
+    @Query("DELETE FROM jobs")
+    suspend fun clear()
+
+    @Query("DELETE FROM jobs WHERE createdAt < :before")
+    suspend fun deleteOlderThan(before: Long)
+}
+
+@Database(
+    entities = [
+        RuleEntity::class, ConditionEntity::class, DestinationEntity::class,
+        RuleActionEntity::class, EventEntity::class, JobEntity::class,
+    ],
+    version = 2,
+    exportSchema = false,
+)
 abstract class AppDatabase : RoomDatabase() {
-    abstract fun logDao(): LogDao
+    abstract fun ruleDao(): RuleDao
+    abstract fun destinationDao(): DestinationDao
+    abstract fun eventDao(): EventDao
+    abstract fun jobDao(): JobDao
 
     companion object {
         @Volatile
@@ -64,7 +288,11 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "flowsync.db",
-                ).build().also { instance = it }
+                )
+                    // Version 1 only held the old activity log; settings are carried over by LegacyMigration.
+                    .fallbackToDestructiveMigrationFrom(1)
+                    .build()
+                    .also { instance = it }
             }
     }
 }

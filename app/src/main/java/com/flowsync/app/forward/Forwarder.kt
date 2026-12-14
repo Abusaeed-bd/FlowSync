@@ -3,19 +3,22 @@ package com.flowsync.app.forward
 import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.flowsync.app.data.AppDatabase
-import com.flowsync.app.data.LogDao
-import com.flowsync.app.data.LogEntry
-import com.flowsync.app.data.LogStatus
+import com.flowsync.app.data.DestType
+import com.flowsync.app.data.EventEntity
+import com.flowsync.app.data.JobEntity
+import com.flowsync.app.data.JobStatus
 import com.flowsync.app.data.SettingsStore
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import com.flowsync.app.engine.LegacyMigration
+import com.flowsync.app.engine.RuleEvaluator
+import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 data class IncomingSms(
@@ -26,99 +29,125 @@ data class IncomingSms(
     val slot: Int,
 )
 
+/** Event pipeline: dedupe → match rules → create durable jobs → schedule delivery. */
 object Forwarder {
-    const val CH_TELEGRAM = "TELEGRAM"
-    const val CH_SMS = "SMS"
 
-    private const val LOG_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
+    private const val JOB_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
+    private const val EVENT_RETENTION_MS = 3L * 24 * 60 * 60 * 1000
+    private const val DEDUPE_WINDOW_MS = 90_000L
+    private const val PREVIEW_LEN = 60
 
-    /** Queues the message for every configured destination. Returns how many were queued. */
+    /** Returns how many deliveries were queued. */
     suspend fun dispatch(context: Context, sms: IncomingSms): Int {
+        LegacyMigration.ensure(context)
         val settings = SettingsStore.get(context)
-        val dao = AppDatabase.get(context).logDao()
-        dao.deleteOlderThan(System.currentTimeMillis() - LOG_RETENTION_MS)
+        val db = AppDatabase.get(context)
+        val now = System.currentTimeMillis()
+        db.jobDao().deleteOlderThan(now - JOB_RETENTION_MS)
+        db.eventDao().deleteOlderThan(now - EVENT_RETENTION_MS)
+
+        val preview = if (settings.showPreview) sms.body.take(PREVIEW_LEN) else null
 
         if (!settings.enabled) {
-            dao.insert(skipped(sms, "Forwarding is paused"))
+            db.jobDao().insertAll(listOf(skipped(sms, preview, now, "Forwarding is paused")))
             return 0
         }
 
-        var queued = 0
-        if (settings.telegramEnabled && settings.telegramToken.isNotBlank() && settings.telegramChatId.isNotBlank()) {
-            enqueue(context, dao, sms, CH_TELEGRAM, settings.telegramChatId, formatTelegram(sms))
-            queued++
-        }
-        if (settings.smsEnabled) {
-            for (number in settings.phoneNumbers) {
-                // Never send a message back to the number it came from (avoids loops between two phones).
-                if (samePhone(number, sms.sender)) continue
-                enqueue(context, dao, sms, CH_SMS, number, formatSms(sms))
-                queued++
+        // Some phones deliver the same SMS twice; handle it only once.
+        val fingerprint = sha256("${sms.sender}|${sms.body}|${sms.subId}")
+        if (db.eventDao().countRecent(fingerprint, now - DEDUPE_WINDOW_MS) > 0) return 0
+        val eventId = UUID.randomUUID().toString()
+        db.eventDao().insert(EventEntity(eventId, fingerprint, now))
+
+        val jobs = mutableListOf<JobEntity>()
+        val usedDestinations = mutableSetOf<String>()
+        for (rule in db.ruleDao().enabledRules()) {
+            val conditions = db.ruleDao().conditions(rule.id)
+            if (!RuleEvaluator.matches(rule.logic, conditions, sms.sender, sms.body)) continue
+            for (action in db.ruleDao().actions(rule.id)) {
+                val dest = db.destinationDao().get(action.destinationId) ?: continue
+                if (!dest.enabled) continue
+                // Never send a message back to the number it came from.
+                if (dest.type == DestType.SMS && RuleEvaluator.samePhone(dest.target, sms.sender)) continue
+                // One delivery per destination, even if several rules point to it.
+                if (!usedDestinations.add(dest.id)) continue
+                jobs += JobEntity(
+                    id = UUID.randomUUID().toString(),
+                    eventId = eventId,
+                    ruleId = rule.id,
+                    ruleName = rule.name,
+                    destinationId = dest.id,
+                    destinationName = dest.name,
+                    destinationType = dest.type,
+                    sender = sms.sender,
+                    preview = preview,
+                    payload = sms.body,
+                    eventTime = sms.time,
+                    subId = sms.subId,
+                    slot = sms.slot,
+                    status = JobStatus.QUEUED,
+                    attempts = 0,
+                    lastError = null,
+                    createdAt = now,
+                    updatedAt = now,
+                )
             }
         }
-        if (queued == 0) dao.insert(skipped(sms, "No destination configured"))
-        return queued
+
+        if (jobs.isEmpty()) {
+            db.jobDao().insertAll(listOf(skipped(sms, preview, now, "No rule matched")))
+            return 0
+        }
+        db.jobDao().insertAll(jobs)
+        jobs.forEach { enqueue(context, it.id, it.destinationType) }
+        return jobs.size
     }
 
-    private suspend fun enqueue(
-        context: Context,
-        dao: LogDao,
-        sms: IncomingSms,
-        channel: String,
-        target: String,
-        text: String,
-    ) {
-        val logId = dao.insert(
-            LogEntry(
-                time = sms.time, sender = sms.sender, body = sms.body,
-                channel = channel, target = target, status = LogStatus.PENDING,
-            )
-        )
+    /** Manual retry from the Activity screen. */
+    suspend fun retry(context: Context, jobId: String) {
+        val jobs = AppDatabase.get(context).jobDao()
+        val job = jobs.get(jobId) ?: return
+        jobs.resetForRetry(jobId, System.currentTimeMillis())
+        enqueue(context, jobId, job.destinationType)
+    }
+
+    private fun enqueue(context: Context, jobId: String, type: String) {
         val request = OneTimeWorkRequestBuilder<SendWorker>()
-            .setInputData(
-                workDataOf(
-                    SendWorker.K_LOG to logId,
-                    SendWorker.K_CHANNEL to channel,
-                    SendWorker.K_TARGET to target,
-                    SendWorker.K_TEXT to text,
-                    SendWorker.K_SUB to sms.subId,
-                )
-            )
+            .setInputData(workDataOf(SendWorker.K_JOB to jobId))
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .apply {
-                if (channel == CH_TELEGRAM) {
-                    setConstraints(
-                        Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-                    )
+                if (type != DestType.SMS) {
+                    setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 }
             }
             .addTag("forward")
             .build()
-        WorkManager.getInstance(context).enqueue(request)
+        WorkManager.getInstance(context).enqueueUniqueWork("job-$jobId", ExistingWorkPolicy.REPLACE, request)
     }
 
-    private fun skipped(sms: IncomingSms, reason: String) = LogEntry(
-        time = sms.time, sender = sms.sender, body = sms.body,
-        channel = "-", target = "-", status = LogStatus.SKIPPED, error = reason,
+    private fun skipped(sms: IncomingSms, preview: String?, now: Long, reason: String) = JobEntity(
+        id = UUID.randomUUID().toString(),
+        eventId = "",
+        ruleId = null,
+        ruleName = "-",
+        destinationId = null,
+        destinationName = "-",
+        destinationType = "-",
+        sender = sms.sender,
+        preview = preview,
+        payload = null,
+        eventTime = sms.time,
+        subId = sms.subId,
+        slot = sms.slot,
+        status = JobStatus.SKIPPED,
+        attempts = 0,
+        lastError = reason,
+        createdAt = now,
+        updatedAt = now,
     )
 
-    private fun timeText(t: Long): String =
-        SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(t))
-
-    private fun simText(sms: IncomingSms): String =
-        if (sms.slot >= 0) " · SIM ${sms.slot + 1}" else ""
-
-    fun formatTelegram(sms: IncomingSms): String =
-        "📩 ${sms.sender}\n\n${sms.body}\n\n🕒 ${timeText(sms.time)}${simText(sms)}"
-
-    fun formatSms(sms: IncomingSms): String =
-        "FlowSync | From: ${sms.sender}\n${sms.body}"
-
-    private fun samePhone(a: String, b: String): Boolean {
-        val da = a.filter { it.isDigit() }
-        val db = b.filter { it.isDigit() }
-        if (da.length < 6 || db.length < 6) return false
-        return da.takeLast(10) == db.takeLast(10)
-    }
+    private fun sha256(text: String): String =
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 }
