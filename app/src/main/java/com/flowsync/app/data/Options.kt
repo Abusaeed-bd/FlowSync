@@ -4,6 +4,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
 
+object ContactFilter {
+    const val ANY = "ANY"
+    const val IN = "IN"
+    const val NOT_IN = "NOT_IN"
+    val ALL = listOf(ANY, IN, NOT_IN)
+}
+
 /** Extra rule settings stored as JSON in RuleEntity.options. */
 data class RuleOptions(
     val trigger: String = Trigger.SMS,
@@ -19,6 +26,8 @@ data class RuleOptions(
     val end: Int = 18 * 60,
     /** Send only the one-time code instead of the whole message, when one is found. */
     val otpOnly: Boolean = false,
+    /** Contacts.ANY, Contacts.IN (sender is in my contacts) or Contacts.NOT_IN. */
+    val contacts: String = ContactFilter.ANY,
 ) {
     fun toJson(): String = JSONObject().apply {
         put("trigger", trigger)
@@ -29,6 +38,7 @@ data class RuleOptions(
         put("start", start)
         put("end", end)
         put("otpOnly", otpOnly)
+        put("contacts", contacts)
     }.toString()
 
     /** True when the rule may run at [time]. A window that ends before it starts runs overnight. */
@@ -53,7 +63,11 @@ data class RuleOptions(
                 val apps = o.optJSONArray("apps")
                 val days = o.optJSONArray("days")
                 RuleOptions(
-                    trigger = if (o.optString("trigger") == Trigger.NOTIFICATION) Trigger.NOTIFICATION else Trigger.SMS,
+                    trigger = when (o.optString("trigger")) {
+                        Trigger.NOTIFICATION -> Trigger.NOTIFICATION
+                        Trigger.SMS_OUT -> Trigger.SMS_OUT
+                        else -> Trigger.SMS
+                    },
                     sim = o.optInt("sim", -1).coerceIn(-1, 1),
                     apps = if (apps == null) emptyList() else List(apps.length()) { apps.optString(it) }.filter { it.isNotBlank() },
                     scheduleOn = o.optBoolean("scheduleOn", false),
@@ -61,6 +75,7 @@ data class RuleOptions(
                     start = o.optInt("start", 9 * 60).coerceIn(0, 1439),
                     end = o.optInt("end", 18 * 60).coerceIn(0, 1439),
                     otpOnly = o.optBoolean("otpOnly", false),
+                    contacts = o.optString("contacts", ContactFilter.ANY).takeIf { it in ContactFilter.ALL } ?: ContactFilter.ANY,
                 )
             } catch (e: Exception) {
                 RuleOptions()

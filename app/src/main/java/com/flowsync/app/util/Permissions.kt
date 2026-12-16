@@ -19,12 +19,14 @@ object Permissions {
     fun required(): Array<String> = buildList {
         add(Manifest.permission.RECEIVE_SMS)
         add(Manifest.permission.SEND_SMS)
+        add(Manifest.permission.READ_SMS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
     }.toTypedArray()
 
     fun status(context: Context): List<PermState> = buildList {
         add(PermState(R.string.perm_receive, granted(context, Manifest.permission.RECEIVE_SMS)))
         add(PermState(R.string.perm_send, granted(context, Manifest.permission.SEND_SMS)))
+        add(PermState(R.string.perm_read, granted(context, Manifest.permission.READ_SMS)))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(PermState(R.string.perm_notif, granted(context, Manifest.permission.POST_NOTIFICATIONS)))
         }

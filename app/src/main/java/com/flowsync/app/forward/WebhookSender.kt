@@ -34,6 +34,8 @@ object WebhookSender {
             val code = conn.responseCode
             when {
                 code in 200..299 -> SendResult.Ok
+                // Google Apps Script runs the script, then redirects to its result: that is a success.
+                code in 300..399 && (conn.url.host.orEmpty().endsWith("script.google.com")) -> SendResult.Ok
                 code in 300..399 -> SendResult.Fail("Webhook redirected (HTTP $code); use the final URL")
                 code == 408 || code == 429 || code >= 500 -> SendResult.Retry("Webhook server busy (HTTP $code)")
                 else -> SendResult.Fail("Webhook rejected the message (HTTP $code)")

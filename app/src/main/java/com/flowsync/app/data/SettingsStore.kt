@@ -58,6 +58,66 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
     fun lastAlertAt(key: String): Long = prefs.getLong(K_ALERT + key, 0L)
     fun setLastAlertAt(key: String, time: Long) = prefs.edit { putLong(K_ALERT + key, time) }
 
+    /** Keep a small foreground service running so the phone can't stop FlowSync. */
+    var alwaysOn: Boolean
+        get() = prefs.getBoolean(K_ALWAYS_ON, false)
+        set(v) = prefs.edit { putBoolean(K_ALWAYS_ON, v) }
+
+    /** Time of the last inbox scan for missed SMS; 0 = never. */
+    var lastInboxScan: Long
+        get() = prefs.getLong(K_INBOX_SCAN, 0L)
+        set(v) = prefs.edit { putLong(K_INBOX_SCAN, v) }
+
+    /** SIM subscription id → slot, learned from live SMS (so no phone-state permission is needed). */
+    fun simSlotFor(subId: Int): Int = if (subId < 0) -1 else prefs.getInt(K_SIM + subId, -1)
+    fun rememberSimSlot(subId: Int, slot: Int) {
+        if (subId >= 0 && slot >= 0 && simSlotFor(subId) != slot) prefs.edit { putInt(K_SIM + subId, slot) }
+    }
+
+    /** Show contact names instead of numbers (needs contacts permission). */
+    var showContactNames: Boolean
+        get() = prefs.getBoolean(K_CONTACT_NAMES, false)
+        set(v) = prefs.edit { putBoolean(K_CONTACT_NAMES, v) }
+
+    // ---- Ledger ----
+    var ledgerEnabled: Boolean
+        get() = prefs.getBoolean(K_LEDGER, false)
+        set(v) = prefs.edit { putBoolean(K_LEDGER, v) }
+
+    /** Senders whose SMS are read into the ledger. */
+    var ledgerSenders: List<String>
+        get() = prefs.getString(K_LEDGER_SENDERS, null)?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?: listOf("bKash", "NAGAD", "16216", "upay", "FlexiLoad")
+        set(v) = prefs.edit { putString(K_LEDGER_SENDERS, v.joinToString("\n")) }
+
+    /** Google Apps Script web app URL; empty = off. */
+    var ledgerSheetUrl: String
+        get() = prefs.getString(K_SHEET_URL, "").orEmpty()
+        set(v) = prefs.edit { putString(K_SHEET_URL, v) }
+
+    var ledgerSheetSecret: String
+        get() = prefs.getString(K_SHEET_SECRET, "").orEmpty()
+        set(v) = prefs.edit { putString(K_SHEET_SECRET, v) }
+
+    /** Destination for the daily ledger summary; empty = off. */
+    var ledgerSummaryDest: String
+        get() = prefs.getString(K_SUMMARY_DEST, "").orEmpty()
+        set(v) = prefs.edit { putString(K_SUMMARY_DEST, v) }
+
+    /** Hour of day (0–23) to send the summary. */
+    var ledgerSummaryHour: Int
+        get() = prefs.getInt(K_SUMMARY_HOUR, 21)
+        set(v) = prefs.edit { putInt(K_SUMMARY_HOUR, v) }
+
+    var ledgerLastSummaryDay: String
+        get() = prefs.getString(K_SUMMARY_DAY, "").orEmpty()
+        set(v) = prefs.edit { putString(K_SUMMARY_DAY, v) }
+
+    // ---- PC / Web sync ----
+    var webSyncKey: String
+        get() = prefs.getString(K_WEB_KEY, "").orEmpty()
+        set(v) = prefs.edit { putString(K_WEB_KEY, v) }
+
     var migratedV2: Boolean
         get() = prefs.getBoolean(K_MIGRATED_V2, false)
         set(v) = prefs.edit { putBoolean(K_MIGRATED_V2, v) }
@@ -89,6 +149,18 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
         private const val K_APP_LOCK = "app_lock"
         private const val K_ROAMING = "block_sms_roaming"
         private const val K_ONBOARDED = "onboarded"
+        private const val K_ALWAYS_ON = "always_on"
+        private const val K_SIM = "sim_slot_"
+        private const val K_CONTACT_NAMES = "contact_names"
+        private const val K_LEDGER = "ledger_on"
+        private const val K_LEDGER_SENDERS = "ledger_senders"
+        private const val K_SHEET_URL = "sheet_url"
+        private const val K_SHEET_SECRET = "sheet_secret"
+        private const val K_SUMMARY_DEST = "summary_dest"
+        private const val K_SUMMARY_HOUR = "summary_hour"
+        private const val K_SUMMARY_DAY = "summary_day"
+        private const val K_WEB_KEY = "web_key"
+        private const val K_INBOX_SCAN = "inbox_scan"
         private const val K_IGNORED = "ignored_senders"
         private const val K_HEALTH_DEST = "health_dest"
         private const val K_HEARTBEAT = "daily_heartbeat"

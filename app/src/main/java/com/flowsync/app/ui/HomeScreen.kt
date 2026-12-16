@@ -39,6 +39,7 @@ import com.flowsync.app.R
 import com.flowsync.app.data.AppDatabase
 import com.flowsync.app.data.JobStatus
 import com.flowsync.app.data.SettingsStore
+import com.flowsync.app.util.Autostart
 import com.flowsync.app.util.Permissions
 import java.util.Calendar
 
@@ -73,6 +74,8 @@ fun HomeScreen(nav: Nav, openTab: (Int) -> Unit) {
     val activeRules by remember { db.ruleDao().observeActiveCount() }.collectAsState(initial = 0)
     val sentToday by remember(since) { db.jobDao().observeSentCount(since) }.collectAsState(initial = 0)
     val recent by remember { db.jobDao().observeRecent(5) }.collectAsState(initial = emptyList())
+    val ledgerOn = remember(refresh) { settings.ledgerEnabled }
+    val ledgerToday by remember(since) { db.ledgerDao().observeSince(since) }.collectAsState(initial = emptyList())
     // The Quick Settings tile can change this while the app is in the background.
     LaunchedEffect(refresh) { enabled = settings.enabled }
     val failedToday by remember(since) { db.jobDao().observeCount(JobStatus.FAILED, since) }.collectAsState(initial = 0)
@@ -133,6 +136,9 @@ fun HomeScreen(nav: Nav, openTab: (Int) -> Unit) {
                 OutlinedButton(onClick = { Permissions.openBatterySettings(context) }, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.battery_btn))
                 }
+                OutlinedButton(onClick = { Autostart.open(context) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.autostart_btn))
+                }
             }
         }
 
@@ -141,6 +147,18 @@ fun HomeScreen(nav: Nav, openTab: (Int) -> Unit) {
                 Hint(stringResource(R.string.home_start_desc))
                 Button(onClick = { nav.push("destinations") }, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.dest_add))
+                }
+            }
+        }
+
+        if (ledgerOn && ledgerToday.isNotEmpty()) {
+            val s = com.flowsync.app.ledger.Ledger.summarize(ledgerToday)
+            SectionCard(title = stringResource(R.string.ledger_today_card), onClick = { nav.push("ledger") }) {
+                s.byKind.forEach { (kind, total) ->
+                    Row {
+                        Text(com.flowsync.app.ledger.kindName(context, kind), modifier = Modifier.weight(1f))
+                        Text(com.flowsync.app.ledger.Ledger.money(total), fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }

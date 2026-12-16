@@ -7,9 +7,11 @@
 Free, ad-free SMS forwarder for Android. No server — everything runs on your phone.
 
 ## Features
-- Forward SMS and app notifications to Telegram, phone numbers, email or webhooks
+- Forward incoming and sent SMS and app notifications to Telegram, phone numbers, email or webhooks
 - Rules by sender, keyword or regex, with SIM and schedule filters
-- Offline queue with automatic retry
+- Offline queue with automatic retry; catches SMS missed when the phone stops the app
+- Money ledger for bKash, Nagad, Rocket and FlexiLoad, with Google Sheets sync
+- PC Sync: read and send SMS from a computer on the same Wi-Fi
 - App lock, backup & restore, Bengali and English, light and dark theme
 
 ## Install

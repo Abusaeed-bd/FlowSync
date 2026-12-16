@@ -36,6 +36,8 @@ class SmsReceiver : BroadcastReceiver() {
             else -> -1
         }
 
+        com.flowsync.app.data.SettingsStore.get(context).rememberSimSlot(subId, slot)
+
         // A long SMS arrives in several parts: join them per sender.
         val messages = parts.groupBy { it.displayOriginatingAddress ?: it.originatingAddress ?: "Unknown" }
             .map { (sender, pieces) ->

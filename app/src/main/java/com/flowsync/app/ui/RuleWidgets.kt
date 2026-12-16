@@ -67,6 +67,9 @@ fun optionsSummary(json: String?): String {
     val context = LocalContext.current
     val o = RuleOptions.parse(json)
     val parts = mutableListOf<String>()
+    if (o.trigger == Trigger.SMS_OUT) parts += "📤 " + stringResource(R.string.trigger_sms_out)
+    if (o.contacts == com.flowsync.app.data.ContactFilter.IN) parts += "👤 " + stringResource(R.string.contacts_in)
+    if (o.contacts == com.flowsync.app.data.ContactFilter.NOT_IN) parts += "👤 " + stringResource(R.string.contacts_not_in)
     if (o.trigger == Trigger.NOTIFICATION) {
         parts += "🔔 " + o.apps.take(3).joinToString(", ") { NotifListener.appLabel(context, it) } +
             if (o.apps.size > 3) " +${o.apps.size - 3}" else ""

@@ -46,6 +46,8 @@ object DestType {
 
 object Trigger {
     const val SMS = "SMS"
+    /** SMS the user sent from this phone (read from the Sent box). */
+    const val SMS_OUT = "SMS_OUT"
     const val NOTIFICATION = "NOTIFICATION"
 }
 
@@ -142,6 +144,42 @@ data class JobEntity(
     /** Set when this job is the backup delivery of another job. */
     val parentJobId: String? = null,
 )
+
+/** One money movement read from a bKash / Nagad / Rocket / Upay / FlexiLoad style SMS. */
+@Entity(tableName = "ledger", indices = [Index("time")])
+data class LedgerEntity(
+    @PrimaryKey val id: String,
+    val time: Long,
+    val provider: String,
+    val kind: String,
+    val amount: Double,
+    val fee: Double?,
+    val balance: Double?,
+    val trxId: String?,
+    val counterparty: String?,
+    val fingerprint: String,
+)
+
+@Dao
+interface LedgerDao {
+    @Insert
+    suspend fun insert(row: LedgerEntity)
+
+    @Query("SELECT COUNT(*) FROM ledger WHERE fingerprint = :fingerprint")
+    suspend fun countFingerprint(fingerprint: String): Int
+
+    @Query("SELECT * FROM ledger WHERE time >= :since ORDER BY time DESC")
+    fun observeSince(since: Long): Flow<List<LedgerEntity>>
+
+    @Query("SELECT * FROM ledger WHERE time >= :since ORDER BY time DESC")
+    suspend fun since(since: Long): List<LedgerEntity>
+
+    @Query("SELECT * FROM ledger WHERE id = :id")
+    suspend fun get(id: String): LedgerEntity?
+
+    @Query("DELETE FROM ledger")
+    suspend fun clear()
+}
 
 @Dao
 abstract class RuleDao {
@@ -272,6 +310,9 @@ interface EventDao {
     @Query("SELECT COUNT(*) FROM events WHERE fingerprint = :fingerprint AND receivedAt > :since")
     suspend fun countRecent(fingerprint: String, since: Long): Int
 
+    @Query("SELECT COUNT(*) FROM events WHERE fingerprint = :fingerprint AND receivedAt BETWEEN :from AND :to")
+    suspend fun countBetween(fingerprint: String, from: Long, to: Long): Int
+
     @Query("DELETE FROM events WHERE receivedAt < :before")
     suspend fun deleteOlderThan(before: Long)
 }
@@ -321,9 +362,9 @@ interface JobDao {
 @Database(
     entities = [
         RuleEntity::class, ConditionEntity::class, DestinationEntity::class,
-        RuleActionEntity::class, EventEntity::class, JobEntity::class,
+        RuleActionEntity::class, EventEntity::class, JobEntity::class, LedgerEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -331,6 +372,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun destinationDao(): DestinationDao
     abstract fun eventDao(): EventDao
     abstract fun jobDao(): JobDao
+    abstract fun ledgerDao(): LedgerDao
 
     companion object {
         @Volatile
@@ -352,6 +394,18 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** 0.5 → 0.6: new ledger table (written to match what Room generates for LedgerEntity). */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `ledger` (`id` TEXT NOT NULL, `time` INTEGER NOT NULL, " +
+                        "`provider` TEXT NOT NULL, `kind` TEXT NOT NULL, `amount` REAL NOT NULL, `fee` REAL, " +
+                        "`balance` REAL, `trxId` TEXT, `counterparty` TEXT, `fingerprint` TEXT NOT NULL, PRIMARY KEY(`id`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_time` ON `ledger` (`time`)")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -361,7 +415,7 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     // Version 1 only held the old activity log; settings are carried over by LegacyMigration.
                     .fallbackToDestructiveMigrationFrom(1)
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:">
+<title>FlowSync · PC Sync</title>
+<style>
+  :root { --blue:#2563EB; --bg:#F8FAFC; --card:#fff; --text:#0F172A; --muted:#64748B; --line:#E2E8F0; --out:#DBEAFE; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0B1220; --card:#111827; --text:#E5E7EB; --muted:#94A3B8; --line:#1F2937; --out:#1E3A8A; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif; background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:10px; padding:12px 18px; border-bottom:1px solid var(--line); background:var(--card); }
+  header b { font-size:18px; } header span { color:var(--muted); font-size:13px; }
+  .logo { width:30px; height:30px; border-radius:8px; background:linear-gradient(135deg,#3B82F6,#1D4ED8); }
+  main { flex:1; display:flex; min-height:0; }
+  #threads { width:320px; border-right:1px solid var(--line); overflow-y:auto; background:var(--card); }
+  .thread { padding:12px 16px; border-bottom:1px solid var(--line); cursor:pointer; }
+  .thread:hover, .thread.active { background:var(--out); }
+  .thread .who { font-weight:600; } .thread .last { color:var(--muted); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #chat { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #msgs { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:8px; }
+  .msg { max-width:70%; padding:10px 12px; border-radius:14px; background:var(--card); border:1px solid var(--line); white-space:pre-wrap; word-wrap:break-word; }
+  .msg.out { align-self:flex-end; background:var(--out); border-color:transparent; }
+  .msg small { display:block; color:var(--muted); font-size:11px; margin-top:4px; }
+  form.compose { display:flex; gap:8px; padding:12px; border-top:1px solid var(--line); background:var(--card); }
+  input, textarea, button { font:inherit; border-radius:10px; border:1px solid var(--line); padding:10px 12px; background:var(--bg); color:var(--text); }
+  textarea { flex:1; resize:none; height:44px; }
+  button { background:var(--blue); color:#fff; border:none; cursor:pointer; padding:10px 18px; }
+  #login { margin:auto; background:var(--card); padding:28px; border-radius:16px; border:1px solid var(--line); width:min(360px,92vw); display:flex; flex-direction:column; gap:12px; }
+  .muted { color:var(--muted); font-size:13px; } .err { color:#DC2626; font-size:13px; }
+  #newto { width:100%; margin-bottom:8px; }
+  @media (max-width: 700px) { #threads { width:40%; } .msg { max-width:90%; } }
+</style>
+</head>
+<body>
+<header><div class="logo"></div><b>FlowSync</b><span id="device">PC Sync</span></header>
+<main id="app">
+  <form id="login">
+    <b>Enter the key shown in FlowSync</b>
+    <span class="muted">Settings → PC Sync on your phone.</span>
+    <input id="key" placeholder="e.g. 7KQ2MX9P" autocomplete="off" autocapitalize="characters">
+    <button type="submit">Connect</button>
+    <span id="loginErr" class="err"></span>
+  </form>
+</main>
+<script>
+(function () {
+  var key = sessionStorage.getItem('fs-key') || '';
+  var all = [], current = null, timer = null;
+  var app = document.getElementById('app');
+
+  function api(path, opts) {
+    opts = opts || {};
+    opts.headers = Object.assign({ 'X-FlowSync-Key': key }, opts.headers || {});
+    return fetch(path, opts).then(function (r) {
+      if (r.status === 401) { if (sessionStorage.getItem('fs-key')) { sessionStorage.removeItem('fs-key'); location.reload(); } throw new Error('key'); }
+      return r.json();
+    });
+  }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function fmt(t) { return new Date(t).toLocaleString(); }
+  function norm(a) { var d = a.replace(/\D/g, ''); return d.length >= 6 ? d.slice(-10) : a.toLowerCase(); }
+
+  function showApp() {
+    app.innerHTML = '';
+    var threads = el('div'); threads.id = 'threads';
+    var chat = el('div'); chat.id = 'chat';
+    var msgs = el('div'); msgs.id = 'msgs';
+    var form = el('form', 'compose');
+    var to = el('input'); to.id = 'newto'; to.placeholder = 'To: +8801XXXXXXXXX';
+    var text = el('textarea'); text.placeholder = 'Write an SMS…';
+    var send = el('button', null, 'Send'); send.type = 'submit';
+    var box = el('div'); box.style.flex = '1'; box.appendChild(to); box.appendChild(text);
+    text.style.width = '100%';
+    form.appendChild(box); form.appendChild(send);
+    chat.appendChild(msgs); chat.appendChild(form);
+    app.appendChild(threads); app.appendChild(chat);
+    form.onsubmit = function (ev) {
+      ev.preventDefault();
+      var dest = (to.value || '').trim(), body = text.value.trim();
+      if (!dest || !body) return;
+      send.disabled = true;
+      api('/api/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: dest, text: body }) })
+        .then(function (r) { if (r.ok) { text.value = ''; setTimeout(load, 1500); } else alert('Not sent: ' + (r.error || '')); })
+        .finally(function () { send.disabled = false; });
+    };
+    load();
+    timer = setInterval(load, 5000);
+  }
+
+  function load() {
+    api('/api/messages').then(function (list) { all = list; render(); }).catch(function () {});
+  }
+
+  function render() {
+    var groups = {}, order = [];
+    all.forEach(function (m) { var k = norm(m.address); if (!groups[k]) { groups[k] = []; order.push(k); } groups[k].push(m); });
+    var threads = document.getElementById('threads'); threads.innerHTML = '';
+    order.forEach(function (k) {
+      var g = groups[k], last = g[0];
+      var t = el('div', 'thread' + (k === current ? ' active' : ''));
+      t.appendChild(el('div', 'who', last.name ? last.name + ' · ' + last.address : last.address));
+      t.appendChild(el('div', 'last', (last.out ? 'You: ' : '') + last.body));
+      t.onclick = function () { current = k; document.getElementById('newto').value = last.address; render(); };
+      threads.appendChild(t);
+    });
+    var msgs = document.getElementById('msgs'); msgs.innerHTML = '';
+    if (!current) { msgs.appendChild(el('div', 'muted', 'Choose a conversation, or type a number below to start one.')); return; }
+    (groups[current] || []).slice().reverse().forEach(function (m) {
+      var b = el('div', 'msg' + (m.out ? ' out' : ''), m.body);
+      b.appendChild(el('small', null, fmt(m.date)));
+      msgs.appendChild(b);
+    });
+    msgs.scrollTop = msgs.scrollHeight;
+  }
+
+  document.getElementById('login').onsubmit = function (ev) {
+    ev.preventDefault();
+    key = document.getElementById('key').value.trim().toUpperCase();
+    api('/api/ping').then(function (r) {
+      if (r.ok) { sessionStorage.setItem('fs-key', key); document.getElementById('device').textContent = 'PC Sync · ' + r.device; showApp(); }
+    }).catch(function () { document.getElementById('loginErr').textContent = 'Wrong key or phone not reachable.'; });
+  };
+  if (key) api('/api/ping').then(function (r) { if (r.ok) { document.getElementById('device').textContent = 'PC Sync · ' + r.device; showApp(); } }).catch(function () {});
+})();
+</script>
+</body>
+</html>

@@ -32,6 +32,12 @@ object Formatter {
     private fun simLabel(m: OutgoingMessage): String? = if (m.slot >= 0) "SIM ${m.slot + 1}" else null
 
     private fun isNotification(m: OutgoingMessage) = m.source == Trigger.NOTIFICATION
+    private fun isOutgoing(m: OutgoingMessage) = m.source == Trigger.SMS_OUT
+    private fun senderLabel(m: OutgoingMessage) = when {
+        isNotification(m) -> "App"
+        isOutgoing(m) -> "To"
+        else -> "From"
+    }
 
     /** Plain substitution of known variables only; nothing in the template is executed. */
     fun applyTemplate(template: String, m: OutgoingMessage): String =
@@ -45,29 +51,32 @@ object Formatter {
 
     fun telegram(m: OutgoingMessage, template: String = ""): String {
         if (template.isNotBlank()) return applyTemplate(template, m)
-        val icon = if (isNotification(m)) "🔔" else "📩"
+        val icon = when {
+            isNotification(m) -> "🔔"
+            isOutgoing(m) -> "📤"
+            else -> "📩"
+        }
         val sim = simLabel(m)?.let { " · $it" }.orEmpty()
         return "$icon ${m.sender}\n\n${m.body}\n\n🕒 ${localTime(m.time)}$sim"
     }
 
     fun sms(m: OutgoingMessage, template: String = ""): String {
         if (template.isNotBlank()) return applyTemplate(template, m)
-        val label = if (isNotification(m)) "App" else "From"
-        return "FlowSync | $label: ${m.sender}\n${m.body}"
+        return "FlowSync | ${senderLabel(m)}: ${m.sender}\n${m.body}"
     }
 
     fun emailSubject(m: OutgoingMessage): String = "FlowSync: ${m.sender}"
 
     fun email(m: OutgoingMessage, template: String = ""): String {
         if (template.isNotBlank()) return applyTemplate(template, m)
-        val label = if (isNotification(m)) "App" else "From"
+        val label = senderLabel(m)
         val sim = simLabel(m)?.let { "\nSIM: $it" }.orEmpty()
         return "$label: ${m.sender}\nTime: ${localTime(m.time)}$sim\nRule: ${m.ruleName}\n\n${m.body}\n\n— Sent by FlowSync"
     }
 
     fun webhook(m: OutgoingMessage): String = JSONObject().apply {
         put("schema_version", "1.0")
-        put("event_type", if (isNotification(m)) "notification.posted" else "sms.received")
+        put("event_type", if (isNotification(m)) "notification.posted" else if (isOutgoing(m)) "sms.sent" else "sms.received")
         put("event_id", m.id)
         put("event_time", isoTime(m.time))
         put("sender", m.sender)

@@ -46,7 +46,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.flowsync.app.R
 import com.flowsync.app.data.AppDatabase
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.flowsync.app.data.ConditionEntity
+import com.flowsync.app.data.ContactFilter
 import com.flowsync.app.data.Field
 import com.flowsync.app.data.Logic
 import com.flowsync.app.data.Op
@@ -87,6 +90,12 @@ fun RuleEditorScreen(nav: Nav, id: String?, presetKey: String? = null) {
     var confirmDelete by remember { mutableStateOf(false) }
 
     var trigger by remember { mutableStateOf(Trigger.SMS) }
+    var contacts by remember { mutableStateOf(ContactFilter.ANY) }
+    var pendingContacts by remember { mutableStateOf<String?>(null) }
+    val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) pendingContacts?.let { contacts = it }
+        pendingContacts = null
+    }
     var sim by remember { mutableIntStateOf(-1) }
     val apps = remember { mutableStateListOf<String>() }
     var scheduleOn by remember { mutableStateOf(false) }
@@ -135,7 +144,9 @@ fun RuleEditorScreen(nav: Nav, id: String?, presetKey: String? = null) {
             startMin = o.start
             endMin = o.end
             otpOnly = o.otpOnly
-            showAdvanced = o.sim >= 0 || o.scheduleOn || o.otpOnly || rule.logic == Logic.OR || rule.priority != 100
+            contacts = o.contacts
+            showAdvanced = o.sim >= 0 || o.scheduleOn || o.otpOnly || o.contacts != ContactFilter.ANY ||
+                rule.logic == Logic.OR || rule.priority != 100
             conditions.clear()
             conditions.addAll(db.ruleDao().conditions(id).map { CondDraft(it.id, it.field, it.operator, it.value, it.caseSensitive) })
             selected.clear()
@@ -154,13 +165,14 @@ fun RuleEditorScreen(nav: Nav, id: String?, presetKey: String? = null) {
 
     fun buildOptions() = RuleOptions(
         trigger = trigger,
-        sim = if (trigger == Trigger.SMS) sim else -1,
+        sim = if (trigger != Trigger.NOTIFICATION) sim else -1,
         apps = if (trigger == Trigger.NOTIFICATION) apps.toList() else emptyList(),
         scheduleOn = scheduleOn,
         days = days.toSet(),
         start = startMin,
         end = endMin,
         otpOnly = otpOnly,
+        contacts = if (trigger != Trigger.NOTIFICATION) contacts else ContactFilter.ANY,
     ).toJson()
 
     fun validate(): String? {
@@ -261,12 +273,23 @@ fun RuleEditorScreen(nav: Nav, id: String?, presetKey: String? = null) {
                         label = { Text(stringResource(R.string.trigger_sms)) },
                     )
                     FilterChip(
+                        selected = trigger == Trigger.SMS_OUT,
+                        onClick = { trigger = Trigger.SMS_OUT },
+                        label = { Text(stringResource(R.string.trigger_sms_out)) },
+                    )
+                    FilterChip(
                         selected = trigger == Trigger.NOTIFICATION,
                         onClick = { trigger = Trigger.NOTIFICATION },
                         label = { Text(stringResource(R.string.trigger_notification)) },
                     )
                 }
-                if (trigger == Trigger.SMS) {
+                if (trigger == Trigger.SMS_OUT) {
+                    Hint(stringResource(R.string.rule_sms_out_hint))
+                    if (!com.flowsync.app.forward.CatchUp.canRead(context)) {
+                        Hint(stringResource(R.string.web_need_read), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                if (trigger != Trigger.NOTIFICATION) {
                     if (showAdvanced) {
                     Hint(stringResource(R.string.rule_sim))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -361,6 +384,32 @@ fun RuleEditorScreen(nav: Nav, id: String?, presetKey: String? = null) {
             if (showAdvanced) {
             SectionCard(title = stringResource(R.string.rule_otp_title)) {
                 SwitchRow(stringResource(R.string.rule_otp_only), otpOnly, stringResource(R.string.rule_otp_hint)) { otpOnly = it }
+            }
+
+            if (trigger != Trigger.NOTIFICATION) {
+                SectionCard(title = stringResource(R.string.contacts_title)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            ContactFilter.ANY to R.string.contacts_any,
+                            ContactFilter.IN to R.string.contacts_in,
+                            ContactFilter.NOT_IN to R.string.contacts_not_in,
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = contacts == key,
+                                onClick = {
+                                    if (key == ContactFilter.ANY || com.flowsync.app.engine.ContactsLookup.canRead(context)) {
+                                        contacts = key
+                                    } else {
+                                        pendingContacts = key
+                                        contactsPermission.launch(android.Manifest.permission.READ_CONTACTS)
+                                    }
+                                },
+                                label = { Text(stringResource(label)) },
+                            )
+                        }
+                    }
+                    Hint(stringResource(R.string.contacts_hint))
+                }
             }
 
             SectionCard(title = stringResource(R.string.schedule_title)) {

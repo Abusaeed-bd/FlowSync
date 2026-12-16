@@ -63,6 +63,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.mutableStateListOf
 import com.flowsync.app.data.UiPrefs
 import com.flowsync.app.health.HealthWorker
+import com.flowsync.app.service.AlwaysOnService
+import com.flowsync.app.util.Autostart
 
 @Composable
 fun SettingsScreen(nav: Nav) {
@@ -78,6 +80,14 @@ fun SettingsScreen(nav: Nav) {
     var language by remember { mutableStateOf(UiPrefs.language(context)) }
     var appLock by remember { mutableStateOf(settings.appLock) }
     var blockRoaming by remember { mutableStateOf(settings.blockSmsRoaming) }
+    var alwaysOn by remember { mutableStateOf(settings.alwaysOn) }
+    var contactNames by remember { mutableStateOf(settings.showContactNames) }
+    val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            contactNames = true
+            settings.showContactNames = true
+        }
+    }
     var includeSecrets by remember { mutableStateOf(false) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -152,6 +162,26 @@ fun SettingsScreen(nav: Nav) {
                 }
             }
 
+            SectionCard(onClick = { nav.push("ledger") }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.ledger_title), style = MaterialTheme.typography.titleMedium)
+                        Hint(stringResource(R.string.ledger_card_hint))
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                }
+            }
+
+            SectionCard(onClick = { nav.push("pcsync") }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.web_title), style = MaterialTheme.typography.titleMedium)
+                        Hint(stringResource(R.string.web_card_hint))
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                }
+            }
+
             SectionCard(title = stringResource(R.string.appearance_title)) {
                 Hint(stringResource(R.string.theme_label))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -221,6 +251,17 @@ fun SettingsScreen(nav: Nav) {
                 ) {
                     showPreview = it
                     settings.showPreview = it
+                }
+                SwitchRow(stringResource(R.string.contact_names), contactNames, stringResource(R.string.contact_names_hint)) { on ->
+                    if (!on) {
+                        contactNames = false
+                        settings.showContactNames = false
+                    } else if (com.flowsync.app.engine.ContactsLookup.canRead(context)) {
+                        contactNames = true
+                        settings.showContactNames = true
+                    } else {
+                        contactsPermission.launch(android.Manifest.permission.READ_CONTACTS)
+                    }
                 }
                 Hint(stringResource(R.string.privacy_note))
             }
@@ -299,6 +340,14 @@ fun SettingsScreen(nav: Nav) {
             }
 
             SectionCard(title = stringResource(R.string.device_title)) {
+                SwitchRow(stringResource(R.string.always_on_title), alwaysOn, stringResource(R.string.always_on_hint)) { on ->
+                    alwaysOn = on
+                    settings.alwaysOn = on
+                    if (on) AlwaysOnService.startIfEnabled(context.applicationContext) else AlwaysOnService.stop(context.applicationContext)
+                }
+                OutlinedButton(onClick = { Autostart.open(context) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.autostart_btn))
+                }
                 SwitchRow(stringResource(R.string.roaming_title), blockRoaming, stringResource(R.string.roaming_hint)) {
                     blockRoaming = it
                     settings.blockSmsRoaming = it

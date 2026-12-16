@@ -150,16 +150,32 @@ private fun JobItem(job: JobEntity, onRetry: () -> Unit) {
         if (job.status == JobStatus.FAILED && job.payload != null && job.destinationId != null) {
             FilledTonalButton(onClick = onRetry) { Text(stringResource(R.string.logs_retry)) }
         }
-        if (job.source != Trigger.NOTIFICATION && job.sender.isNotBlank()) {
+        // Only for messages that weren't forwarded anyway, and only after asking: one wrong tap
+        // here would stop an important sender for good.
+        val alreadyIgnored = job.lastError == "Sender is on the ignore list"
+        if (job.status == JobStatus.SKIPPED && !alreadyIgnored && job.source != Trigger.NOTIFICATION && job.sender.isNotBlank()) {
             val context = LocalContext.current
             val added = stringResource(R.string.ignore_added, job.sender)
-            TextButton(onClick = {
-                val settings = SettingsStore.get(context)
-                if (settings.ignoredSenders.none { it.equals(job.sender, ignoreCase = true) }) {
-                    settings.ignoredSenders = settings.ignoredSenders + job.sender
-                }
-                android.widget.Toast.makeText(context, added, android.widget.Toast.LENGTH_SHORT).show()
-            }) { Text(stringResource(R.string.ignore_sender)) }
+            var confirm by remember { mutableStateOf(false) }
+            TextButton(onClick = { confirm = true }) { Text(stringResource(R.string.ignore_sender)) }
+            if (confirm) {
+                AlertDialog(
+                    onDismissRequest = { confirm = false },
+                    title = { Text(stringResource(R.string.ignore_confirm_title)) },
+                    text = { Text(stringResource(R.string.ignore_confirm_text, job.sender)) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirm = false
+                            val settings = SettingsStore.get(context)
+                            if (settings.ignoredSenders.none { it.equals(job.sender, ignoreCase = true) }) {
+                                settings.ignoredSenders = settings.ignoredSenders + job.sender
+                            }
+                            android.widget.Toast.makeText(context, added, android.widget.Toast.LENGTH_SHORT).show()
+                        }) { Text(stringResource(R.string.ignore_sender)) }
+                    },
+                    dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
+                )
+            }
         }
     }
 }

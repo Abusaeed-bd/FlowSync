@@ -8,6 +8,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!-- Lets the rule editor list launcher apps for notification rules (Android 11+ package visibility). -->
     <queries>
@@ -49,6 +54,36 @@
         <receiver
             android:name=".sms.SmsStatusReceiver"
             android:exported="false" />
+
+        <!-- Optional always-on mode (Settings → Device). -->
+        <service
+            android:name=".service.AlwaysOnService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps SMS forwarding running on phones that stop background apps" />
+        </service>
+
+        <!-- PC Sync: local web page on the same Wi-Fi, only while the user turns it on. -->
+        <service
+            android:name=".web.WebSyncService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Serves a local web page so the user can read and send SMS from their own computer" />
+        </service>
+
+        <!-- Restart always-on mode and catch up on missed SMS after reboot or update. -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Quick Settings tile to pause / resume forwarding. -->
         <service

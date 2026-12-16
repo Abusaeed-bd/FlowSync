@@ -12,6 +12,9 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.flowsync.app.data.AppDatabase
+import com.flowsync.app.data.ContactFilter
+import com.flowsync.app.engine.ContactsLookup
+import com.flowsync.app.ledger.Ledger
 import com.flowsync.app.data.DestConfig
 import com.flowsync.app.data.DestinationEntity
 import com.flowsync.app.data.DestType
@@ -24,6 +27,8 @@ import com.flowsync.app.data.Trigger
 import com.flowsync.app.engine.LegacyMigration
 import com.flowsync.app.engine.RuleEvaluator
 import com.flowsync.app.engine.TextTools
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -37,27 +42,67 @@ data class IncomingSms(
     /** Trigger.SMS, or Trigger.NOTIFICATION with [sender] = app name. */
     val source: String = Trigger.SMS,
     val packageName: String? = null,
+    /** Found by the inbox scan rather than the live SMS broadcast. */
+    val catchUp: Boolean = false,
 )
 
 /** Event pipeline: dedupe → match rules → create durable jobs → schedule delivery. */
 object Forwarder {
+    private val dedupeLock = Mutex()
 
     private const val JOB_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
     private const val EVENT_RETENTION_MS = 3L * 24 * 60 * 60 * 1000
-    private const val DEDUPE_WINDOW_MS = 90_000L
+    /** Same sender + same text within ±10 minutes of the message time counts as one message. */
+    private const val DEDUPE_WINDOW_MS = 10L * 60 * 1000
     private const val PREVIEW_LEN = 60
 
     /** Returns how many deliveries were queued. */
-    suspend fun dispatch(context: Context, sms: IncomingSms): Int {
+    suspend fun dispatch(context: Context, incoming: IncomingSms): Int {
         LegacyMigration.ensure(context)
         val settings = SettingsStore.get(context)
+        // Inbox rows know the SIM's subscription id but not its slot; use what live SMS taught us.
+        val sms = if (incoming.slot < 0 && incoming.subId >= 0) incoming.copy(slot = settings.simSlotFor(incoming.subId)) else incoming
         val db = AppDatabase.get(context)
         val now = System.currentTimeMillis()
         db.jobDao().deleteOlderThan(now - JOB_RETENTION_MS)
         db.eventDao().deleteOlderThan(now - EVENT_RETENTION_MS)
 
         val isSms = sms.source == Trigger.SMS
+        val isNotification = sms.source == Trigger.NOTIFICATION
+
+        // An SMS FlowSync itself sent (a forward) must never be forwarded again as "sent SMS".
+        if (sms.source == Trigger.SMS_OUT &&
+            db.eventDao().countBetween(ownFingerprint(sms.sender, sms.body), sms.time - DEDUPE_WINDOW_MS, sms.time + DEDUPE_WINDOW_MS) > 0
+        ) return 0
+
         val preview = if (settings.showPreview) sms.body.take(PREVIEW_LEN) else null
+
+        // Each message is handled once, whether it comes from the live broadcast (sometimes twice)
+        // or later from the inbox scan. Events are keyed on content and dated by the message time.
+        val fingerprint = fingerprintOf(sms)
+        val eventId = UUID.randomUUID().toString()
+        val duplicate = dedupeLock.withLock {
+            val seen = db.eventDao().countBetween(fingerprint, sms.time - DEDUPE_WINDOW_MS, sms.time + DEDUPE_WINDOW_MS) > 0
+            // Every SMS is recorded right away, even when paused or ignored, so a later scan won't send it.
+            if (!seen && !isNotification) db.eventDao().insert(EventEntity(eventId, fingerprint, sms.time))
+            seen
+        }
+        if (duplicate) return 0
+
+        // Money SMS go into the ledger whatever the rules say.
+        if (isSms) Ledger.record(context, sms.sender, sms.body, sms.time, fingerprint)
+
+        // Contact name, looked up only when something needs it.
+        var contactLooked = false
+        var contactName: String? = null
+        fun contact(): String? {
+            if (!contactLooked) {
+                contactLooked = true
+                contactName = if (isNotification) null else ContactsLookup.nameFor(context, sms.sender)
+            }
+            return contactName
+        }
+        val shownSender = if (settings.showContactNames && !isNotification) contact()?.let { "$it (${sms.sender})" } ?: sms.sender else sms.sender
 
         if (!settings.enabled) {
             if (isSms) db.jobDao().insertAll(listOf(skipped(sms, preview, now, "Forwarding is paused")))
@@ -73,18 +118,19 @@ object Forwarder {
         val candidates = db.ruleDao().enabledRules().filter { rule ->
             val o = RuleOptions.parse(rule.options)
             o.trigger == sms.source &&
-                (isSms || sms.packageName in o.apps) &&
-                (!isSms || o.sim < 0 || o.sim == sms.slot) &&
-                o.inSchedule(now)
+                (!isNotification || sms.packageName in o.apps) &&
+                (isNotification || o.sim < 0 || o.sim == sms.slot) &&
+                o.inSchedule(sms.time) &&
+                when (o.contacts) {
+                    ContactFilter.IN -> contact() != null
+                    ContactFilter.NOT_IN -> contact() == null
+                    else -> true
+                }
         }
         // Notifications that no rule asks for are ignored without a trace.
         if (!isSms && candidates.isEmpty()) return 0
 
-        // Some phones deliver the same SMS twice; handle it only once.
-        val fingerprint = sha256("${sms.source}|${sms.packageName}|${sms.sender}|${sms.body}|${sms.subId}")
-        if (db.eventDao().countRecent(fingerprint, now - DEDUPE_WINDOW_MS) > 0) return 0
-        val eventId = UUID.randomUUID().toString()
-        db.eventDao().insert(EventEntity(eventId, fingerprint, now))
+        if (isNotification) db.eventDao().insert(EventEntity(eventId, fingerprint, sms.time))
 
         val jobs = mutableListOf<JobEntity>()
         val usedDestinations = mutableSetOf<String>()
@@ -111,7 +157,7 @@ object Forwarder {
                     destinationId = dest.id,
                     destinationName = dest.name,
                     destinationType = dest.type,
-                    sender = sms.sender,
+                    sender = shownSender,
                     preview = preview,
                     payload = payload,
                     eventTime = sms.time,
@@ -218,6 +264,18 @@ object Forwarder {
         updatedAt = now,
         source = sms.source,
     )
+
+    /** Marks an SMS that FlowSync sent, so the Sent-box scan can recognise it. */
+    fun ownFingerprint(to: String, text: String): String {
+        val digits = to.filter { it.isDigit() }
+        return "own:" + sha256((if (digits.length >= 6) digits.takeLast(10) else to.trim().lowercase()) + "|" + text.trim())
+    }
+
+    fun fingerprintOf(sms: IncomingSms): String {
+        val digits = sms.sender.filter { it.isDigit() }
+        val sender = if (digits.length >= 6) digits.takeLast(10) else sms.sender.trim().lowercase()
+        return sha256("${sms.source}|${sms.packageName.orEmpty()}|$sender|${sms.body.trim()}")
+    }
 
     private fun sha256(text: String): String =
         MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))

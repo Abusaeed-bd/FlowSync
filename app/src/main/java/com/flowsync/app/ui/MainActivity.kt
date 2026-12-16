@@ -20,7 +20,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.flowsync.app.data.AppDatabase
 import com.flowsync.app.data.SettingsStore
 import com.flowsync.app.data.UiPrefs
+import com.flowsync.app.forward.CatchUp
+import com.flowsync.app.health.CatchUpWorker
 import com.flowsync.app.health.HealthWorker
+import com.flowsync.app.service.AlwaysOnService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -87,6 +90,10 @@ private fun FlowSyncRoot() {
     LaunchedEffect(Unit) {
         LegacyMigration.ensure(context.applicationContext)
         HealthWorker.schedule(context.applicationContext)
+        CatchUpWorker.schedule(context.applicationContext)
+        com.flowsync.app.ledger.Ledger.scheduleSummary(context.applicationContext)
+        AlwaysOnService.startIfEnabled(context.applicationContext)
+        CatchUp.scan(context.applicationContext)
         if (onboarded == null) {
             val hasSetup = AppDatabase.get(context).destinationDao().all().isNotEmpty()
             if (hasSetup) settings.onboarded = true
@@ -149,6 +156,8 @@ private fun FlowSyncRoot() {
                     top.startsWith("dest/new/") -> DestinationEditorScreen(nav, id = null, newType = top.removePrefix("dest/new/"))
                     top.startsWith("dest/") -> DestinationEditorScreen(nav, id = top.removePrefix("dest/"), newType = null)
                     top == "licenses" -> LicensesScreen(nav)
+                    top == "ledger" -> LedgerScreen(nav)
+                    top == "pcsync" -> PcSyncScreen(nav)
                     top == "rule/new" -> RuleEditorScreen(nav, id = null)
                     top.startsWith("rule/preset/") -> RuleEditorScreen(nav, id = null, presetKey = top.removePrefix("rule/preset/"))
                     top.startsWith("rule/") -> RuleEditorScreen(nav, id = top.removePrefix("rule/"))

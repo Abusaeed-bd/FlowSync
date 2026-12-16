@@ -6,6 +6,8 @@ import com.flowsync.app.data.AppDatabase
 import com.flowsync.app.data.DestConfig
 import com.flowsync.app.data.DestType
 import com.flowsync.app.data.DestinationEntity
+import com.flowsync.app.data.EventEntity
+import java.util.UUID
 import com.flowsync.app.data.SettingsStore
 
 /** Sends one message to one destination. Used by the background worker and by the Test button. */
@@ -33,7 +35,15 @@ object ActionRunner {
                 if (settings.blockSmsRoaming && isRoaming(context, msg.subId)) {
                     SendResult.Fail("Not sent: phone is roaming (change in Settings)")
                 } else {
-                    SmsSender.send(context, dest.target, Formatter.sms(msg, config.template), msg.subId, jobId)
+                    val text = Formatter.sms(msg, config.template)
+                    val result = SmsSender.send(context, dest.target, text, msg.subId, jobId)
+                    if (result == SendResult.Ok) {
+                        // Remember it, so "sent SMS" rules don't forward FlowSync's own forwards.
+                        AppDatabase.get(context).eventDao().insert(
+                            EventEntity(UUID.randomUUID().toString(), Forwarder.ownFingerprint(dest.target, text), System.currentTimeMillis())
+                        )
+                    }
+                    result
                 }
             }
             DestType.EMAIL -> EmailSender.send(
